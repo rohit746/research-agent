@@ -25,7 +25,11 @@ Use the `research` MCP tools when available (in Claude: `mcp__research__<tool>`)
 
 1. **Search wide first.** Run 4-8 differently worded queries: synonyms, technical terms, "X vs Y", "X criticism" or "X problems", "X 2026", and `site:` filters for authoritative domains (`site:gov`, `site:edu`, official docs, specific journals). Use both search engines, and use `papers_search` and `discussions_search` where they fit.
 2. **Triage.** Choose the most promising sources from the results. Favour primary and authoritative sources, a variety of publishers and recent dates. Skip SEO listicles and content farms unless nothing else exists.
-3. **Read the evidence.** Fetch pages with `web_fetch_many` into your sources folder. For each question you need answered, run `find_passages` over the folder and read the top passages and the text around them. Read short or central pages in full. Snippets are never evidence.
+3. **Read the evidence, passage-first.** Fetch with `web_fetch_many(urls, out_dir=<sources folder>, question="<your sub-question>")`. It saves the pages and returns the most relevant passages across all of them in one step. Then:
+   - Pages marked **LONG** (over 12k characters): never read them end to end. Ask `find_passages` specific questions (a number, a date, a claim you need to confirm) and `Read` with offset/limit around the `file:line` hits. Full reads of long saved pages are blocked in this project anyway.
+   - Short pages that are central to your answer: read them in full.
+   - One more page: `web_fetch(url, question="...")` returns just the relevant passages.
+   Snippets in search results are never evidence.
 4. **Follow leads.** When a page cites a study, report, filing, dataset or announcement, fetch the original. When sources disagree, search specifically for the disagreement. Run 2-3 rounds until extra sources stop adding anything new or the budget runs out.
 5. **Look for the other side.** Actively search for criticism, failures, limitations and counter-evidence on your sub-question.
 

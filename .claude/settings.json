@@ -36,5 +36,19 @@
       "Edit(/scrapes/**)",
       "Write(/scrapes/**)"
     ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Read",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/tools/hooks/read_guard.py\"",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
   }
 }

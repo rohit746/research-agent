@@ -49,6 +49,8 @@ def tokens(text: str) -> list[str]:
         if len(w) > 4 and w.endswith("s") and not w.endswith("ss"):
             w = w[:-1]
         out.append(w)
+        if "-" in w:  # "free-threaded" also matches "free threaded"
+            out.extend(part for part in w.split("-") if part and part not in STOP)
     return out
 
 
@@ -111,8 +113,19 @@ def chunk(doc: Doc, size: int = 1100) -> list[Passage]:
     paras, line = [], doc.body_start
     for block in re.split(r"\n\s*\n", doc.text):
         n = block.count("\n") + 1
-        if block.strip():
-            paras.append((block.strip(), line, line + n - 1))
+        text = block.strip()
+        if len(text) > size * 1.5:
+            # Oversized "paragraph" (some extractors put a whole article on one line): split on sentences.
+            piece = ""
+            for sent in re.split(r"(?<=[.!?])\s+(?=[A-Z0-9\"'(\[])", text):
+                if piece and len(piece) + len(sent) > size:
+                    paras.append((piece, line, line + n - 1))
+                    piece = ""
+                piece = f"{piece} {sent}".strip()
+            if piece:
+                paras.append((piece, line, line + n - 1))
+        elif text:
+            paras.append((text, line, line + n - 1))
         line += n + 1
     out, cur = [], []
     for para in paras:
@@ -125,8 +138,31 @@ def chunk(doc: Doc, size: int = 1100) -> list[Passage]:
     return out
 
 
-def find_passages(query: str, targets: list[str], k: int = 8, max_chars: int = 1400) -> str:
-    docs = load_targets(targets)
+def best_window(text: str, qset: set[str], max_chars: int) -> str:
+    """The max_chars window of a passage around its densest cluster of query terms, starting at a sentence."""
+    if len(text) <= max_chars:
+        return text
+    low = text.lower()
+    hits = sorted((m.start(), w) for w in qset for m in re.finditer(re.escape(w), low))
+    if not hits:
+        return text[:max_chars] + " …"
+    span = int(max_chars * 0.7)
+    best_i, best_key = 0, (-1, -1)
+    for i, (pos, _) in enumerate(hits):
+        inside = [w for p, w in hits[i:] if p - pos <= span]
+        key = (len(set(inside)), len(inside))
+        if key > best_key:
+            best_i, best_key = i, key
+    anchor = max(0, hits[best_i][0] - 150)
+    starts = [0] + [m.end() for m in re.finditer(r"(?<=[.!?:])\s+|\n+", text) if m.end() <= anchor]
+    start = starts[-1]
+    window = text[start: start + max_chars].strip()
+    return ("… " if start > 0 else "") + window + (" …" if start + max_chars < len(text) else "")
+
+
+def find_passages(query: str, targets: list[str], k: int = 8, max_chars: int = 1400,
+                  docs: list[Doc] | None = None) -> str:
+    docs = docs if docs is not None else load_targets(targets)
     passages = [p for d in docs for p in chunk(d)]
     if not passages:
         return f"No readable pages found in: {', '.join(targets)}"
@@ -138,13 +174,16 @@ def find_passages(query: str, targets: list[str], k: int = 8, max_chars: int = 1
     df = Counter(w for t in toks for w in set(t))
     k1, b = 1.5, 0.75
     scored = []
+    qset = set(q)
     for p, t in zip(passages, toks):
         tf = Counter(t)
         s = 0.0
-        for w in set(q):
+        for w in qset:
             if tf[w]:
                 idf = math.log(1 + (N - df[w] + 0.5) / (df[w] + 0.5))
                 s += idf * tf[w] * (k1 + 1) / (tf[w] + k1 * (1 - b + b * len(t) / avg))
+        # Coverage: a passage with every query term beats one that repeats a single common term.
+        s *= (sum(1 for w in qset if tf[w]) / len(qset)) ** 2 if qset else 1
         if q_bigrams:  # reward passages that keep query words together
             s *= 1 + 0.15 * len(q_bigrams & {" ".join(x) for x in zip(t, t[1:])})
         if s > 0:
@@ -155,7 +194,7 @@ def find_passages(query: str, targets: list[str], k: int = 8, max_chars: int = 1
     out = [f"Top {min(k, len(scored))} of {N} passages from {len(docs)} pages for: {query}\n"]
     for i, (s, p) in enumerate(scored[:k], 1):
         loc = f"{p.doc.path}:{p.line_from}-{p.line_to}" if not p.doc.path.startswith("http") else p.doc.path
-        text = p.text if len(p.text) <= max_chars else p.text[:max_chars] + " …"
+        text = best_window(p.text, qset, max_chars)
         out.append(f"### {i}. {p.doc.title}  (score {s:.1f})\n{loc}" + (f" · {p.doc.url}" if p.doc.url and p.doc.url != p.doc.path else "")
                    + f"\n\n{text}\n")
     return "\n".join(out)

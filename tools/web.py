@@ -17,8 +17,8 @@ Every command prints LLM-friendly Markdown to stdout. Fetched pages are cached
 under .cache/web so repeated reads are free.
 
   web.py search "query" [-n 10] [--news] [--time d|w|m|y]
-  web.py fetch URL [--browser] [--max-chars 40000] [--offset 0] [--links]
-  web.py multi URL [URL ...] --out DIR           # parallel fetch, one .md per page
+  web.py fetch URL [--find "question"] [--browser] [--max-chars 40000] [--offset 0] [--links]
+  web.py multi URL [URL ...] --out DIR [--find "question"]  # parallel fetch, one .md per page
   web.py crawl URL [--max 25] [--depth 2] [--match SUBSTR] --out DIR
   web.py papers "query" [-n 10] [--since 2022]    # OpenAlex + arXiv
   web.py discuss "query" [-n 10]                  # Hacker News + Reddit threads
@@ -485,7 +485,8 @@ def render(page: Page, max_chars: int, offset: int = 0, show_links: bool = False
     out += ["", body]
     end = offset + len(body)
     if end < len(page.text):
-        out.append(f"\n[... truncated: showing chars {offset:,}-{end:,} of {len(page.text):,}. Continue with --offset {end}]")
+        out.append(f"\n[... truncated: showing chars {offset:,}-{end:,} of {len(page.text):,}. Continue with --offset {end}, "
+                   f"or jump straight to what you need: fetch --find \"<your question>\" (MCP: web_fetch question=...)]")
     if show_links and page.links:
         out.append("\n## Links on page\n" + "\n".join(page.links[:300]))
     return "\n".join(out)
@@ -750,11 +751,23 @@ def cmd_search(a):
 
 def cmd_fetch(a):
     page = fetch(a.url, force_browser=a.browser, use_cache=not a.no_cache)
+    if getattr(a, "find", None) and page.text:
+        import evidence
+
+        doc = evidence.Doc(page.title, page.final_url or page.url, page.final_url or page.url, page.text, 1)
+        say(page.header())
+        say(f"Showing the passages most relevant to: {a.find}  (use --offset or no --find for the full text)\n")
+        say(evidence.find_passages(a.find, [], getattr(a, "k", 6), docs=[doc]))
+        return
     say(render(page, a.max_chars, a.offset, a.links))
 
 
-def save_pages(pages: list[Page], out: Path, preview: int) -> None:
+LONG_PAGE = 12000  # chars; above this, read with find instead of end to end
+
+
+def save_pages(pages: list[Page], out: Path, preview: int) -> list[Path]:
     out.mkdir(parents=True, exist_ok=True)
+    saved: list[Path] = []
     say(f"Saved to {out}/\n")
     for i, p in enumerate(pages, 1):
         if p.error and not p.text:
@@ -762,8 +775,13 @@ def save_pages(pages: list[Page], out: Path, preview: int) -> None:
             continue
         name = f"{slugify(up.urlparse(p.final_url or p.url).netloc.removeprefix('www.'), 30)}--{slugify(p.title or p.url, 50)}.md"
         (out / name).write_text(render(p, 0))
+        saved.append(out / name)
         snippet = re.sub(r"\s+", " ", p.text[:preview]).strip()
-        say(f"{i}. {p.title or '(untitled)'}\n   {p.url}\n   file: {out / name} · {len(p.text):,} chars · {p.method}\n   {snippet}\n")
+        long = " · LONG: read with find, not end to end" if len(p.text) > LONG_PAGE else ""
+        say(f"{i}. {p.title or '(untitled)'}\n   {p.url}\n   file: {out / name} · {len(p.text):,} chars · {p.method}{long}\n   {snippet}\n")
+    if any(len(p.text) > LONG_PAGE for p in pages):
+        say(f'Tip: get the relevant passages across all of these at once: find "<your question>" {out}')
+    return saved
 
 
 def cmd_multi(a):
@@ -785,7 +803,12 @@ def cmd_multi(a):
                 cache_put(p.url, pages[i])
     if b:
         b.close()
-    save_pages(pages, Path(a.out), a.preview)
+    saved = save_pages(pages, Path(a.out), a.preview)
+    if getattr(a, "find", None) and saved:
+        import evidence
+
+        say(f"\n## Passages most relevant to: {a.find}\n")
+        say(evidence.find_passages(a.find, [str(p) for p in saved], getattr(a, "k", 8)))
 
 
 class _NoBrowser(Browser):
@@ -924,12 +947,16 @@ def main():
     f.add_argument("--offset", type=int, default=0)
     f.add_argument("--links", action="store_true", help="also list links on the page")
     f.add_argument("--no-cache", action="store_true")
+    f.add_argument("--find", metavar="QUESTION", help="return only the passages most relevant to this question")
+    f.add_argument("-k", type=int, default=6, help="passages to return with --find")
     f.set_defaults(fn=cmd_fetch)
 
     m = sub.add_parser("multi", help="fetch many URLs in parallel and save each as a Markdown file")
     m.add_argument("urls", nargs="+")
     m.add_argument("--out", required=True)
     m.add_argument("--preview", type=int, default=400)
+    m.add_argument("--find", metavar="QUESTION", help="after saving, also return the most relevant passages across all pages")
+    m.add_argument("-k", type=int, default=8, help="passages to return with --find")
     m.set_defaults(fn=cmd_multi)
 
     c = sub.add_parser("crawl", help="crawl a site section (docs, blogs) and save pages")

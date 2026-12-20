@@ -18,7 +18,7 @@ Use the **`research` MCP server** tools when they are available (in Claude they 
 |---|---|---|
 | `web_search` | searches several engines; supports `news` and `time_range` d/w/m/y | `tools/web.py search "q" -n 10 [--news] [--time y]` |
 | `web_fetch` | reads one page in full: HTML, PDF, arXiv, YouTube, Reddit, HN; JS pages and bot walls handled; paginate with `offset` | `tools/web.py fetch URL [--offset N]` |
-| `web_fetch_many` | fetches up to 40 URLs in parallel into an `out_dir`, one `.md` each | `tools/web.py multi URL... --out DIR` |
+| `web_fetch_many` | fetches up to 40 URLs in parallel into an `out_dir`, one `.md` each; with `question`, also returns the most relevant passages across them | `tools/web.py multi URL... --out DIR [--find "q"]` |
 | `web_crawl` | crawls a docs site or section | `tools/web.py crawl URL --out DIR` |
 | `papers_search` | OpenAlex + arXiv, with citation counts | `tools/web.py papers "q" --since 2023` |
 | `find_passages` | the most relevant passages across saved pages, folders or URLs, with `file:line` | `tools/web.py find "question" DIR` |
@@ -45,7 +45,7 @@ Use your own built-in web search as a second engine too. Use a browser tool (suc
 
 ## Phase 1: Reconnaissance (you, about 5 minutes)
 
-Map the territory before splitting the work. Run 3-5 searches (`web_search` plus your built-in search, and `papers_search` or `discussions_search` when relevant). Save 2-4 overview sources with `web_fetch_many` (`out_dir` = `<ws>/sources/00-recon`), then read them, using `find_passages` on long ones. Learn the vocabulary, the main entities and sub-areas, the current state, and where experts disagree. See `playbooks.md` in this skill folder for good sources by topic type.
+Map the territory before splitting the work. Run 3-5 searches (`web_search` plus your built-in search, and `papers_search` or `discussions_search` when relevant). Save 2-4 overview sources with `web_fetch_many` (`out_dir` = `<ws>/sources/00-recon`, `question` = the research question). Read the returned passages, and read short overview pages in full. For pages marked LONG, ask `find_passages` targeted questions rather than reading them end to end. Learn the vocabulary, the main entities and sub-areas, the current state, and where experts disagree. See `playbooks.md` in this skill folder for good sources by topic type.
 
 Write `<ws>/plan.md`:
 
@@ -81,7 +81,7 @@ Save fetched pages to: <ws>/sources/NN/
 Source budget: <N> sources read in full. Today's date: <date>.
 ```
 
-If you cannot spawn subagents, or the depth is `quick`, investigate the sub-questions yourself one at a time with the same method, writing the same notes files.
+If you cannot spawn subagents, or the depth is `quick`, investigate the sub-questions yourself one at a time with the same method, writing the same notes files. Follow the method and notes format in `researcher.md` in this skill folder: a `## Findings` section where each finding has an `Evidence: "verbatim quote" [S1]` line, and a `## Sources` list of `- [S1] title | org | publisher | date | URL | type | note`. That is exactly the format `check_citations` reads, so you never need to look at tool source code.
 
 ## Phase 3: Synthesize and find gaps
 

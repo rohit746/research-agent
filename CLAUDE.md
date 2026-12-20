@@ -15,11 +15,11 @@ When the `research` MCP server is connected (it is in T3 Code), its tools are th
 1. **`tools/web.py`**, the main scraper. Run it from the project root. It returns the full clean text, where WebFetch only returns a summary.
    - `tools/web.py search "query" -n 10 [--news] [--time d|w|m|y]` searches several engines, no API key.
    - `tools/web.py fetch URL [--max-chars N] [--offset N] [--links] [--browser]` reads one page in full. It handles HTML, PDFs, arXiv, YouTube transcripts, Reddit and HN threads. It falls back automatically to a headless browser, then to the Wayback Machine.
-   - `tools/web.py multi URL1 URL2 ... --out DIR` fetches in parallel and saves one `.md` per page. Use it whenever you have 3 or more URLs, then `Read`/`Grep` the files.
+   - `tools/web.py multi URL1 URL2 ... --out DIR [--find "question"]` fetches in parallel and saves one `.md` per page. Use it whenever you have 3 or more URLs. With `--find` it also returns the most relevant passages across all of them.
    - `tools/web.py crawl URL --out DIR [--max 25] [--depth 2] [--match substr]` crawls a docs site, blog or section.
    - `tools/web.py papers "query" [--since 2023]` searches academic papers (OpenAlex + arXiv), with citation counts and open-access PDF links.
    - `tools/web.py discuss "query"` finds Hacker News and Reddit threads, for practitioner opinions and real-world experience.
-   - `tools/web.py find "question" DIR|FILE|URL` ranks the most relevant passages across saved pages, with `file:line`. Use it instead of reading long pages end to end.
+   - `tools/web.py find "question" DIR|FILE|URL` ranks the most relevant passages across saved pages, with `file:line`. **Pages over 12k characters are read with `find`, not end to end.** A hook blocks full `Read`s of long saved pages, so use `find`, then `Read` with offset/limit around the hits. `fetch URL --find "question"` does the same for one page.
    - `tools/web.py check WORKSPACE|FILE` verifies every `"quote" [S#]` against the cited source (exact / close / NOT FOUND).
    - Search goes through a local **SearXNG** (`tools/searxng.sh start`, Docker), with fallbacks. Results are cached for a day and rate-limited across all processes.
 2. **WebSearch** (built in) is a second search engine with different ranking. Use it alongside `web.py search`.

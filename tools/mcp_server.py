@@ -81,7 +81,8 @@ async def web_search(query: str, n: int = 10, news: bool = False, time_range: st
 
 
 @mcp.tool()
-async def web_fetch(url: str, max_chars: int = 40000, offset: int = 0, browser: bool = False, links: bool = False) -> str:
+async def web_fetch(url: str, question: str | None = None, max_chars: int = 40000, offset: int = 0,
+                    browser: bool = False, links: bool = False) -> str:
     """Read one URL in full as clean Markdown.
 
     Handles HTML articles and docs, PDFs, arXiv papers, YouTube (transcript), Reddit and Hacker News
@@ -89,19 +90,23 @@ async def web_fetch(url: str, max_chars: int = 40000, offset: int = 0, browser: 
     automatically and falls back to the latest Wayback Machine snapshot when a site blocks bots.
     Results are cached for 3 days.
 
+    Pass `question` to get only the passages relevant to it (BM25-ranked, about 1k chars each). This is the
+    best way to read long pages such as reports, papers and docs.
+
     Args:
         url: Page to read.
+        question: Optional. Return only the passages most relevant to this question instead of the full text.
         max_chars: Characters to return; long pages are paginated.
         offset: Start position for reading further into a long page (the output says where to continue).
         browser: Force headless-browser rendering.
         links: Also list the links found on the page (useful for crawling or finding sources).
     """
     return await _run(web.cmd_fetch, url=url, max_chars=max_chars, offset=offset, browser=browser,
-                      links=links, no_cache=False)
+                      links=links, no_cache=False, find=question, k=6)
 
 
 @mcp.tool()
-async def web_fetch_many(urls: list[str], out_dir: str | None = None) -> str:
+async def web_fetch_many(urls: list[str], out_dir: str | None = None, question: str | None = None) -> str:
     """Fetch many URLs in parallel and save each as a full-text Markdown file.
 
     Returns an index of title, URL, file path, length and preview for each page. Read the files you need
@@ -110,8 +115,11 @@ async def web_fetch_many(urls: list[str], out_dir: str | None = None) -> str:
     Args:
         urls: Pages to fetch (up to ~40).
         out_dir: Folder to save into, such as a research workspace's sources/NN folder. Defaults to a cache folder.
+        question: Optional. Also return the passages most relevant to this question across all the fetched
+            pages, so you can usually skip reading whole files.
     """
-    return await _run(web.cmd_multi, urls=urls[:40], out=_out_dir(out_dir, urls[0] if urls else "pages"), preview=400)
+    return await _run(web.cmd_multi, urls=urls[:40], out=_out_dir(out_dir, urls[0] if urls else "pages"), preview=400,
+                      find=question, k=8)
 
 
 @mcp.tool()

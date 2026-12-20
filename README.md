@@ -1,118 +1,274 @@
-# Research agent
+<div align="center">
 
-A deep-research setup for Claude Code. It runs on a Claude Pro subscription, so no API key is needed. Give it any topic and it:
+# 🔬 Research Agent
 
-1. scopes the question and maps the territory,
-2. splits it into sub-questions and runs **parallel researcher agents** that search several engines, read sources **in full** (HTML, PDFs, papers, YouTube transcripts, Reddit and HN threads, JavaScript-heavy sites) and follow citations back to primary sources,
-3. looks for gaps and contradictions and runs a second targeted wave,
-4. has a **fact-checker agent** re-verify every load-bearing claim,
-5. writes a cited report with confidence levels, disagreements and open questions.
+**Deep, multi-agent research with evidence you can check.**
 
-## Setup
+Give it any question. Parallel agents examine the original sources, a fact-checker reviews the key claims, and code verifies every quotation against the page it cites.
+
+![Python](https://img.shields.io/badge/python-3.12%2B-3776AB?logo=python&logoColor=white)
+![uv](https://img.shields.io/badge/deps-uv-DE5FE9?logo=uv&logoColor=white)
+![Claude Code](https://img.shields.io/badge/runs%20in-Claude%20Code-D97757)
+![MCP](https://img.shields.io/badge/MCP-server-000000)
+![SearXNG](https://img.shields.io/badge/search-SearXNG-3050FF)
+![No API keys](https://img.shields.io/badge/API%20keys-none%20required-2EA44F)
+
+[Quick start](#-quick-start) · [How it works](#-how-it-works) · [Evidence checks](#-evidence-you-can-check) · [Toolkit](#-the-toolkit) · [Use it everywhere](#-use-it-from-every-project)
+
+</div>
+
+---
+
+## ✨ Highlights
+
+| | |
+|---|---|
+| 🧭 **Plans before it searches** | The lead agent maps the topic and splits it into sub-questions. These always include the current state, the critical view and the hard data. |
+| 🤝 **Parallel researchers** | 3 to 8 agents work at the same time. Each one reads original sources and follows citations upstream to the study, filing or official document. |
+| 🌐 **Full-text scraping** | HTML, PDFs, arXiv, YouTube transcripts, Reddit and Hacker News threads, and JavaScript apps. Bot walls fall back to a headless browser and then to the Internet Archive. |
+| 🔎 **Search without keys** | A local SearXNG queries Google, Bing, Yahoo and Mojeek at once. A shared cache and a cross-process rate limiter keep parallel agents from getting blocked. |
+| ✅ **Quotes checked by code** | Every `"quote" [S2]` must appear in the saved source. A deterministic check finds misquotes and wrong citations with no model calls. |
+| 🕵️ **Independent fact-check** | A fact-checker agent reviews each load-bearing claim and records a verdict: Verified, Limited, Disputed or Drop. |
+| 📖 **Readable reports** | Reports use STE80, about 80% of the way to ASD-STE100 Simplified Technical English. A style check enforces it. |
+| 💸 **Runs on a subscription** | It works inside Claude Code with a Claude Pro or Max plan. You do not need an API key. |
+
+## 🚀 Quick start
 
 ```bash
-./setup.sh      # installs Python deps (via uv) and the headless browsers; safe to re-run
-claude          # start Claude Code in this folder, logged in with your Pro account
+git clone https://github.com/rohit746/research-agent.git
+cd research-agent
+./setup.sh        # Python deps (uv), headless browsers, local SearXNG (Docker)
+claude            # start Claude Code in this folder
 ```
 
-The first time, Claude Code asks you to trust the folder and approve the `playwright` MCP server.
+Then ask a question:
 
-## Use it from every project (T3 Code, Claude Code, Codex)
-
-The toolkit is also an **MCP server**, [`tools/mcp_server.py`](tools/mcp_server.py), so any agent in any project gets the same full-text research tools:
-
-| tool | |
-|---|---|
-| `web_search` | multi-engine search with news and time filters; falls back to Bing in a headless browser when engines rate-limit |
-| `web_fetch` / `web_fetch_many` | read pages in full (HTML, PDF, arXiv, YouTube, Reddit, HN, JS apps, Wayback fallback) |
-| `web_crawl` | crawl a docs site or section |
-| `papers_search` / `discussions_search` | OpenAlex + arXiv / Hacker News + Reddit |
-| `find_passages` | most relevant passages across saved pages, with `file:line` |
-| `check_citations` | verify every `"quote" [S#]` appears in its cited source |
-| `research_workspace` / `research_library` | create or reuse a run folder, and list past reports, in the central library `research/` |
-
-Register it with any MCP client as a stdio server:
-
-```
-command: uv
-args:    run --quiet --script /path/to/research-agent/tools/mcp_server.py
-```
-
-In T3 Code it is registered environment-wide as `research`, so every thread in every project has it, Claude or Codex.
-
-`./setup.sh --global` symlinks the `/research` skill into `~/.claude/skills` and `~/.codex/skills`, and the `researcher` and `fact-checker` agents into `~/.claude/agents`. You can then type `/research <topic>` in any project. Agents without subagent support work through the sub-questions one at a time. Every report lands in this repo's `research/` folder, wherever it was started.
-
-## Use
-
-```
+```text
 /research is nuclear fusion going to be commercially viable by 2040?
 /research best mechanical keyboard for programming under $150 --depth quick
 /research the history and current state of CRISPR gene therapy --depth deep
 /scrape https://news.ycombinator.com/jobs  company, role, location, link  as csv
 ```
 
-Then keep talking: "dig deeper into the cost section", "compare with X" or "turn this into a one-page brief". Follow-ups reuse the same workspace.
+Keep the conversation going: "dig deeper into the cost section" or "compare it with X". Follow-ups reuse the same workspace.
 
-| depth | what happens | use for |
+> [!NOTE]
+> **Requirements:** [Claude Code](https://docs.claude.com/en/docs/claude-code), [uv](https://docs.astral.sh/uv/) and Node.js 20+. Docker (or OrbStack) is optional, for the local SearXNG search engine. The first time, Claude Code asks you to trust the folder and approve the `playwright` MCP server.
+
+## 🧠 How it works
+
+```mermaid
+flowchart LR
+    Q([Your question]) --> S[Scope and recon<br/><i>lead agent</i>]
+    S --> P[Plan<br/>sub-questions]
+    P --> R1[Researcher 1]
+    P --> R2[Researcher 2]
+    P --> R3[Researcher N]
+    R1 & R2 & R3 --> G{Gaps or<br/>conflicts?}
+    G -- yes --> W[Second wave<br/>targeted researchers] --> F
+    G -- no --> F[Fact-checker<br/>verdict per claim]
+    F --> D[Draft report<br/>STE80]
+    D --> C[Code checks<br/>quotes · links · style]
+    C --> OUT([report.md])
+```
+
+| Depth | What happens | Use it for |
 |---|---|---|
-| `quick` | one agent, about 6-10 sources, spot-checked | factual questions, quick comparisons |
-| `standard` (default) | 3-5 parallel researchers, fact-check pass | most topics |
-| `deep` | 5-8 researchers, second wave, 15-25 claims verified | decisions that matter, complex fields |
+| `quick` | One agent, about 6 to 10 sources, spot-checked | Factual questions and quick comparisons |
+| `standard` *(default)* | 3 to 5 parallel researchers and a fact-check pass | Most topics |
+| `deep` | 5 to 8 researchers, a second wave, 15 to 25 reviewed claims | Decisions that matter and complex fields |
 
-Output goes to `research/<date>-<topic>/report.md`, with the plan, each researcher's notes, the verification table and the raw sources next to it.
+Each run gets its own workspace:
 
-## What's in here
-
-```
-CLAUDE.md                         research standards every session follows
-.claude/skills/research/          /research workflow + per-domain source playbooks
-.claude/skills/scrape/            /scrape structured-data extraction
-.claude/agents/researcher.md      parallel sub-question investigator (Sonnet)
-.claude/agents/fact-checker.md    claim verifier (Sonnet)
-.claude/settings.json             pre-approved permissions for the research tools
-.mcp.json                         Playwright browser for clicking, scrolling and logins
-tools/web.py                      the scraping toolkit (below)
-tools/mcp_server.py               the same toolkit as an MCP server for any agent
+```text
+research/2026-12-21-glp1-long-term-weight-loss/
+├── plan.md             brief, assumptions, sub-questions
+├── notes/NN-*.md       one findings file per researcher, with verbatim evidence
+├── sources/            every fetched page, saved as Markdown
+├── verification.md     claim IDs, verdicts, origins and challenges
+├── citation-check.md   automated quote and link audit
+└── report.md           the final report
 ```
 
-### `tools/web.py`
+### What a standard run looks like
 
-A self-contained script (`uv` installs its dependencies on first run). You can use it directly too:
+A test run on GLP-1 weight-loss drugs took about 20 minutes:
+
+- 5 researchers ran in parallel. The lead agent added a fifth after it found a gap.
+- They saved about 117 pages. The report cites 76 of them, mostly trials, FDA notices, drug labels and WHO guidance.
+- **175 of 175** quotations matched their saved sources word for word.
+- The fact-checker reviewed 17 claims and corrected one. A BMJ figure applied to all weight-loss drugs, but the draft applied it to semaglutide and tirzepatide only.
+
+## ✅ Evidence you can check
+
+The report must pass three checks before delivery. Two of them use code, not a model.
+
+**1. Quotations.** Researchers back every finding with a verbatim quote and a tag: `"exact words" [S2]`. `check_citations` confirms that each quote appears in the saved page it cites. Only exact matches count, after it normalizes whitespace, typography and bold markup.
+
+**2. Claim review.** The fact-checker records a verdict for each important claim in `verification.md`. Strict mode links each key finding in the report to its review row and evidence URLs.
+
+**3. Style.** `check_style` measures the prose against ASD-STE100 rules. The agent rewrites the flagged sentences without a change to any fact, number or quotation.
+
+<details>
+<summary><b>Evidence format and strict audit</b></summary>
+
+Use `"verbatim text" [S1]` in notes and numbered tags in the report. The first tag after each quote identifies its source. Put the source list last, under `## Sources`, with one tag and URL on each line. Omissions must keep the fragments in order.
+
+For a workspace with a report, strict mode also checks markers against the six-column table in `verification.md`. Keep each key finding on one line, with a quote, tags for all reviewed evidence URLs and a marker. Use the same URLs in both files, even after you renumber sources.
+
+```markdown
+| ID | Reviewed claim | Verdict | Original evidence | Challenge | Evidence URLs |
+|---|---|---|---|---|---|
+| C1 | The pilot lasted four weeks | Limited | Pilot log, p. 2 | No follow-up | https://example.org/log |
+```
+
+```markdown
+## Key findings
+1. Limited evidence. The pilot lasted "four weeks" [3]. Longer-term effects remain unknown. <!-- C1 -->
+
+## Sources
+[3] Pilot log. https://example.org/log
+```
+
+Use `Verified`, `Limited`, `Disputed` or `Drop`. Label Limited and Disputed findings explicitly. Keep dropped IDs out of the report.
 
 ```bash
-tools/web.py search "query" -n 10 [--news] [--time d|w|m|y]   # several engines, no API key
-tools/web.py fetch URL [--offset N] [--links] [--browser]      # one page as full clean Markdown
-tools/web.py multi URL1 URL2 ... --out DIR                     # parallel fetch → one .md per page
-tools/web.py crawl URL --out DIR --max 25 --depth 2            # crawl a docs site or section
-tools/web.py find "question" DIR|FILE|URL ...                  # most relevant passages (BM25) with file:line
-tools/web.py check WORKSPACE|NOTES.md|REPORT.md                # verify every "quote" [S#] against its source
-tools/web.py papers "query" --since 2023                       # OpenAlex + arXiv, with citation counts
-tools/web.py discuss "query"                                   # Hacker News + Reddit threads
+tools/web.py check WORKSPACE --strict     # exits 1 on review issues and writes citation-check.md
 ```
 
-How `search` works: it queries a local **SearXNG** first (`tools/searxng.sh start`; Docker; Google, Bing, Yahoo and Mojeek at once, with blocked engines paused automatically). If that is down, it falls back to DuckDuckGo, then Bing rendered in headless Chromium, then other engines. Results are cached for a day and shared by every researcher. A cross-process rate limiter spaces out queries so parallel researchers don't get blocked.
+Strict checks use saved pages only. A later network response cannot silently replace missing evidence. A pass shows that the text matches and the links resolve. You must still judge context, source independence, arithmetic and meaning.
 
-**Evidence you can check.** Researchers back every finding with verbatim quotes, `"exact words" [S2]`. `check` then confirms each quote really appears in the cited source (exact, close or NOT FOUND) with no model calls. On an earlier test report it caught a quote cited to the wrong page and a "quote" that was really a paraphrase. A report isn't finished until it has zero NOT FOUND quotes. `find` ranks passages across saved pages, so agents read the relevant 1-2k characters instead of 100k-character pages, which saves a lot of Pro usage.
+</details>
 
-How `fetch` gets content:
+<details>
+<summary><b>STE80 writing rules</b></summary>
 
-1. Site-specific handlers for YouTube (transcript), Reddit (post and comment tree via JSON), HN (full comment tree), arXiv (abstract page → PDF) and GitHub blob pages (→ raw file).
-2. HTTP with a real Chrome TLS fingerprint (`curl_cffi`), which gets past most basic bot filters. PDFs are extracted with PyMuPDF and HTML with trafilatura, keeping tables.
-3. If the result looks like a JavaScript app shell or a block page, it renders the page in headless Chromium with scrolling to trigger lazy loading.
-4. If the page is still blocked, it uses the latest Internet Archive snapshot, labelled with its date.
-5. Otherwise it reports `BLOCKED`, and the agent switches to the interactive Playwright browser.
+[ASD-STE100](https://www.asd-ste100.org/) is the controlled language for aerospace maintenance manuals. STE80 keeps its structural rules and leaves out its approved-word dictionary, because research needs domain words:
 
-Pages are cached in `.cache/web` for 3 days.
+- Descriptive sentences have 25 words or fewer (rule 6.3). Instructions have 20 or fewer (rule 5.1).
+- Each paragraph has one topic and six sentences or fewer (rules 6.5, 6.6).
+- Use the active voice and simple verbs. Do not use semicolons or contractions.
+- Verbatim quotations are exempt.
 
-## Limits
+Use `--style strict` for the full rule set or `--style plain` to turn it off. The full guide is in [`writing-style.md`](.claude/skills/research/writing-style.md).
 
-- **Pro usage limits.** Deep runs with many parallel agents use a lot of your allowance. Researchers run on Sonnet to stretch it. If you have Max, change `model: sonnet` to `model: opus` in `.claude/agents/*.md` for even better results.
-- **Hard bot walls.** Cloudflare "Just a moment" pages (npm, some news sites) block every headless scraper. The agent falls back to archives, alternative sources or the visible Playwright browser.
-- **Paywalls and logins.** The Playwright browser keeps a persistent profile in `.cache/browser-profile`. Ask Claude to open a site, log in yourself once in the window, and later sessions reuse it.
-- **Third-party services.** The fallback sends page URLs (never your data) to the Internet Archive, and searches go to public search engines.
+</details>
 
-## Optional upgrades
+## 🧰 The toolkit
 
-These need API keys, which most offer on a free tier. Add them to `.mcp.json` if you want more:
-- **Exa**, **Tavily** or **Brave Search** MCP for higher-quality search APIs.
-- **Firecrawl** MCP for managed scraping of hard-to-scrape sites.
+Everything is in [`tools/web.py`](tools/web.py), a self-contained script. `uv` installs its dependencies on the first run. The agents use it, and you can too:
+
+```bash
+tools/web.py search 'query' -n 10 [--news] [--time d|w|m|y]      # multi-engine search, no API key
+tools/web.py fetch 'URL' [--find 'question'] [--offset N]         # one page as clean Markdown
+tools/web.py multi 'URL1' 'URL2' --out DIR [--find 'q'] [--no-cache]  # parallel fetch, one .md per page
+tools/web.py crawl 'URL' --out DIR --max 25 --depth 2             # crawl a docs site or section
+tools/web.py find 'question' DIR [--max-per-source 2]             # best passages (BM25), with file:line
+tools/web.py papers 'query' --since 2023                          # OpenAlex + arXiv, with citation counts
+tools/web.py discuss 'query'                                      # Hacker News + Reddit threads
+tools/web.py check WORKSPACE [--strict]                           # verify quotes and review links
+tools/web.py style REPORT.md [--level strict]                     # ASD-STE100 style check
+```
+
+<details>
+<summary><b>How fetching gets past bot walls</b></summary>
+
+1. **Site handlers.** YouTube gives a transcript and Reddit gives the post with its comment tree. Hacker News gives the full thread. arXiv goes to the PDF, and GitHub blobs go to the raw file.
+2. **Real browser fingerprint.** HTTP requests use a Chrome TLS fingerprint (`curl_cffi`). PyMuPDF extracts PDFs, and trafilatura extracts HTML with its tables.
+3. **Headless Chromium.** A JavaScript shell or a block page gets a real render, with scrolling for lazy content.
+4. **Internet Archive.** A page that is still blocked comes from the latest Wayback snapshot, labelled with its date.
+5. **Interactive browser.** If all of that fails, the result says `BLOCKED`, and the agent uses the Playwright browser.
+
+Pages stay in `.cache/web` for 3 days. Use `--no-cache` for time-sensitive pages.
+
+</details>
+
+<details>
+<summary><b>How search stays reliable</b></summary>
+
+Free search engines block heavy traffic, and parallel researchers make a lot of it. Search uses this order:
+
+1. A **local SearXNG** in Docker (`tools/searxng.sh start`). It queries several engines at once and pauses any engine that blocks it.
+2. DuckDuckGo's HTML endpoint.
+3. Bing, rendered in headless Chromium.
+4. Other engines, through `ddgs`.
+
+All researchers share one search cache for a day. A cross-process rate limiter spaces out the queries.
+
+</details>
+
+<details>
+<summary><b>Reading long pages</b></summary>
+
+Pages over 12,000 characters are marked **LONG**. Agents read them with `find`, which returns the most relevant passages with `file:line`. A hook blocks a full read of a long saved page and gives the `find` command to use. This saves context and subscription usage.
+
+</details>
+
+## 🌍 Use it from every project
+
+The toolkit is also an **MCP server**, [`tools/mcp_server.py`](tools/mcp_server.py). Any agent in any project gets the same tools:
+
+| Tool | What it does |
+|---|---|
+| `web_search` | Multi-engine search with news and time filters |
+| `web_fetch` · `web_fetch_many` | Read pages in full, or only the passages that answer a `question` |
+| `web_crawl` | Crawl a docs site or section |
+| `papers_search` · `discussions_search` | OpenAlex and arXiv · Hacker News and Reddit |
+| `find_passages` | The most relevant passages across saved pages |
+| `check_citations` · `check_style` | Quote and review audit · ASD-STE100 style check |
+| `research_workspace` · `research_library` | Create a run folder · list past reports |
+
+Register it with any MCP client as a stdio server:
+
+```text
+command: uv
+args:    run --quiet --script /path/to/research-agent/tools/mcp_server.py
+```
+
+`./setup.sh --global` links the `/research` skill into `~/.claude/skills` and `~/.codex/skills`. It also links the `researcher` and `fact-checker` agents into `~/.claude/agents`. You can then type `/research <topic>` in any project. Every report goes to this repository's `research/` folder.
+
+## 📁 Project layout
+
+```text
+CLAUDE.md                          research standards for every session
+.claude/
+├── skills/research/               /research workflow, source playbooks, STE80 guide
+├── skills/scrape/                 /scrape structured-data extraction
+├── agents/researcher.md           sub-question investigator (Sonnet)
+├── agents/fact-checker.md         claim reviewer (Sonnet)
+└── settings.json                  pre-approved permissions and the read guard hook
+.mcp.json                          headless Playwright browser
+searxng/settings.yml               local meta-search configuration
+tools/
+├── web.py                         search, fetch, crawl, papers, find, check, style
+├── evidence.py                    passage ranking and citation audit
+├── style.py                       ASD-STE100 style check
+├── mcp_server.py                  the toolkit as an MCP server
+├── searxng.sh                     start or stop the local search engine
+├── browser-login.sh               log in to a site once for the agents
+└── hooks/read_guard.py            steer long-page reads to passage retrieval
+tests/                             offline regression tests
+```
+
+## 🧪 Tests
+
+The tests use synthetic sources. Only the first dependency install needs a network.
+
+```bash
+uv run --script tests/test_research.py   # fetching, passages, evidence audit
+uv run --script tests/test_style.py      # ASD-STE100 style check
+```
+
+## ⚖️ Limits
+
+- **Usage.** Parallel agents use a lot of a Pro plan's allowance. A standard run is a large part of one usage window. Researchers run on Sonnet to make it last longer. With a Max plan, set `model: opus` in `.claude/agents/*.md`.
+- **Hard bot walls.** Cloudflare "Just a moment" pages block every headless scraper. The agent then uses archives, other sources or the Playwright browser.
+- **Paywalls and logins.** The agents' browser runs headless with a persistent profile. Run `tools/browser-login.sh <url>`, log in once in the window, and close it. Later sessions reuse that login.
+- **Third parties.** The archive fallback sends page URLs to the Internet Archive. Searches go to public search engines. Your files and reports stay local.
+
+## 🔌 Optional upgrades
+
+These services need API keys, and most have a free tier. Add them to `.mcp.json`:
+
+- **Exa**, **Tavily** or **Brave Search** for search APIs of higher quality.
+- **Firecrawl** for managed scraping of difficult sites.

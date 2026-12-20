@@ -12,6 +12,10 @@ Use these during reconnaissance and in researcher briefs. Every URL below can be
 - `tools/web.py papers "<query>" --since 2020`. Prefer systematic reviews and meta-analyses over single studies, and RCTs over observational studies.
 - PubMed search: `https://pubmed.ncbi.nlm.nih.gov/?term=<query>&filter=pubt.systematicreview`
 - Clinical guidelines (WHO, CDC, NIH, NICE), Cochrane reviews, ClinicalTrials.gov (`https://clinicaltrials.gov/search?term=<q>`).
+- Journal page blocked or paywalled (The Lancet, Elsevier, OUP often are)? Use **Europe PMC**, which returns abstracts and open full text for most papers:
+  - search: `https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=DOI:<doi>&resultType=core&format=json` (or `query=<title words>`)
+  - full text, when open access: `https://www.ebi.ac.uk/europepmc/webservices/rest/<PMCID>/fullTextXML`
+  - drug labels: DailyMed (`https://dailymed.nlm.nih.gov/dailymed/search.cfm?query=<drug>`). The current label beats news coverage of it.
 - Note sample sizes, effect sizes, study type, funding and conflicts of interest. Flag preprints that are not peer-reviewed.
 - Health topics: add a note that the report is not medical advice.
 

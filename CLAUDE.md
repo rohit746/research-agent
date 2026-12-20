@@ -27,7 +27,7 @@ When the `research` MCP server is connected (it is in T3 Code), its tools are th
 4. **WebFetch** is only a last resort, because it summarizes and loses detail.
 5. Local CLIs: `gh` (GitHub repos, issues, code search), `yt-dlp` (video metadata), `pdftotext`.
 
-**Shell rules** (so pre-approved permissions apply and the user isn't prompted): call `tools/web.py ...` directly from the project root, never `python3 tools/web.py`. Use one simple command per Bash call: no shell variables, `for` loops, `cd ... &&` chains or pipes into other programs. Pass several URLs to a single `tools/web.py multi` call instead of looping. To look inside saved files, use the Read and Grep tools rather than `cat`, `sed` or `grep`.
+**Shell rules** (so pre-approved permissions apply and the user isn't prompted): call `tools/web.py ...` directly from the project root, never `python3 tools/web.py`. **Wrap every query and URL in single quotes**, as in `tools/web.py search 'Medicare $50 copay'` or `tools/web.py fetch 'https://x.com/a(1)'`. Inside double quotes or unquoted, `$` and `(` are shell syntax: `"$50"` silently becomes `0`, and such commands are blocked from running unattended. Use one simple command per Bash call: no shell variables, `for` loops, `cd ... &&` chains or pipes into other programs. Pass several URLs to a single `tools/web.py multi` call instead of looping. To look inside saved files, use the Read and Grep tools rather than `cat`, `sed` or `grep`.
 
 ## Research standards
 

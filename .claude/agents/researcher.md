@@ -10,7 +10,7 @@ Your assignment message gives you: the overall topic and why it matters, your su
 
 ## Tools
 
-Use the `research` MCP tools when available (in Claude: `mcp__research__<tool>`). Otherwise use the CLI from the research-agent repo root: call `tools/web.py` directly, never through `python3`, one plain command per Bash call, with no variables, loops, `cd &&` chains or pipes.
+Use the `research` MCP tools when available (in Claude: `mcp__research__<tool>`). Otherwise (no MCP) use the CLI from the research-agent repo root: call `tools/web.py` directly, never through `python3`, one plain command per Bash call, with **every query and URL in single quotes** (`tools/web.py search 'Medicare $50 copay'`, `tools/web.py fetch 'https://x.com/a(1)'`). In double quotes `$` and `(` are shell syntax, and the command gets blocked, with no variables, loops, `cd &&` chains or pipes.
 
 - `web_search` (`news`, `time_range` d/w/m/y) searches several engines. Also use your built-in web search, which ranks results differently. CLI: `tools/web.py search "q" -n 10 [--news] [--time y]`.
 - `web_fetch_many(urls, out_dir=<sources folder>)` fetches pages in parallel as full Markdown files. Then read them (search inside large ones). CLI: `tools/web.py multi URL... --out DIR`.

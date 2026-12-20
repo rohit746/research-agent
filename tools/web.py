@@ -948,7 +948,7 @@ def main():
     f.add_argument("--links", action="store_true", help="also list links on the page")
     f.add_argument("--no-cache", action="store_true")
     f.add_argument("--find", metavar="QUESTION", help="return only the passages most relevant to this question")
-    f.add_argument("-k", type=int, default=6, help="passages to return with --find")
+    f.add_argument("-k", "-n", type=int, default=6, help="passages to return with --find")
     f.set_defaults(fn=cmd_fetch)
 
     m = sub.add_parser("multi", help="fetch many URLs in parallel and save each as a Markdown file")
@@ -956,7 +956,7 @@ def main():
     m.add_argument("--out", required=True)
     m.add_argument("--preview", type=int, default=400)
     m.add_argument("--find", metavar="QUESTION", help="after saving, also return the most relevant passages across all pages")
-    m.add_argument("-k", type=int, default=8, help="passages to return with --find")
+    m.add_argument("-k", "-n", type=int, default=8, help="passages to return with --find")
     m.set_defaults(fn=cmd_multi)
 
     c = sub.add_parser("crawl", help="crawl a site section (docs, blogs) and save pages")
@@ -984,7 +984,7 @@ def main():
     fd = sub.add_parser("find", help="rank the most relevant passages across saved pages, folders or URLs (BM25)")
     fd.add_argument("query")
     fd.add_argument("targets", nargs="+", help="folders of saved pages, .md files, or URLs")
-    fd.add_argument("-k", type=int, default=8)
+    fd.add_argument("-k", "-n", type=int, default=8, help="number of passages")
     fd.set_defaults(fn=cmd_find)
 
     ck = sub.add_parser("check", help='verify every "quote" [S#] in notes/report against the cited source')

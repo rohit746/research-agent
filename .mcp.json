@@ -5,10 +5,15 @@
       "args": [
         "-y",
         "@playwright/mcp@0.0.88",
-        "--browser", "chromium",
-        "--user-data-dir", ".cache/browser-profile",
-        "--output-dir", ".cache/playwright-mcp",
-        "--image-responses", "omit"
+        "--headless",
+        "--browser",
+        "chromium",
+        "--user-data-dir",
+        ".cache/browser-profile",
+        "--output-dir",
+        ".cache/playwright-mcp",
+        "--image-responses",
+        "omit"
       ]
     }
   }

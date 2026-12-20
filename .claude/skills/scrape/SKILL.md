@@ -8,7 +8,7 @@ argument-hint: <url or site> <what to extract> [as csv|json|md]
 
 Request: **$ARGUMENTS**
 
-1. **Inspect first.** Run `tools/web.py fetch <url> --links --max-chars 15000` to see the content and link structure. If the data is missing or the page is BLOCKED, retry with `--browser`. If the data only appears after interaction (pagination buttons, infinite scroll, filters, search forms, logins), use the Playwright MCP browser: `browser_navigate`, `browser_snapshot`, `browser_click`, `browser_evaluate` (to read DOM data directly).
+1. **Inspect first.** Run `tools/web.py fetch <url> --links --max-chars 15000` to see the content and link structure. If the data is missing or the page is BLOCKED, retry with `--browser`. If the data only appears after interaction (pagination buttons, infinite scroll, filters, search forms, logins), use the Playwright MCP browser (headless; call `browser_close` when finished, including after a failure): `browser_navigate`, `browser_snapshot`, `browser_click`, `browser_evaluate` (to read DOM data directly).
 2. **Look for a cleaner source.** Check for an underlying JSON API (use `browser_network_requests` in Playwright), an RSS feed, a sitemap (`/sitemap.xml`), a CSV download or an official API. These are more reliable than parsing HTML.
 3. **Collect.**
    - Many similar pages: gather the URLs, then `tools/web.py multi <urls...> --out scrapes/<slug>/pages`.

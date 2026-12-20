@@ -12,6 +12,7 @@ from __future__ import annotations
 import math
 import re
 import unicodedata
+import urllib.parse as up
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
@@ -43,7 +44,7 @@ there their they them than then so not no yes about into over under more most"""
 
 def tokens(text: str) -> list[str]:
     out = []
-    for w in re.findall(r"[a-z0-9][a-z0-9\-\.]*[a-z0-9]|[a-z0-9]", normalize(text)):
+    for w in re.findall(r"[^\W_]+(?:[-.][^\W_]+)*", normalize(text)):
         if w in STOP:
             continue
         if len(w) > 4 and w.endswith("s") and not w.endswith("ss"):
@@ -64,6 +65,8 @@ class Doc:
     path: str          # file path, or URL when the doc came straight from the web
     text: str
     body_start: int    # line number (1-based) where the body starts in the file
+    requested_url: str = ""
+    warning: str = ""
 
 
 def parse_saved(path: Path) -> Doc:
@@ -71,14 +74,20 @@ def parse_saved(path: Path) -> Doc:
     raw = path.read_text(errors="ignore")
     lines = raw.splitlines()
     title = lines[0].lstrip("# ").strip() if lines else path.stem
-    url = next((ln[5:].strip() for ln in lines[:8] if ln.startswith("URL: ")), "")
     start = 0
-    if url:  # skip the metadata header up to the first blank line
-        for i, ln in enumerate(lines[:12]):
-            if not ln.strip():
+    header = {}
+    offset = 1 if lines and lines[0].startswith("#") else 0
+    if len(lines) > offset and lines[offset].startswith("URL: "):
+        for i, line in enumerate(lines[offset:12], offset):
+            if not line.strip():
                 start = i + 1
                 break
-    return Doc(title, url, str(path), "\n".join(lines[start:]), start + 1)
+            key, _, value = line.partition(": ")
+            header.setdefault(key, value.strip())
+    if not start:
+        header.clear()
+    return Doc(title, header.get("URL", ""), str(path), "\n".join(lines[start:]), start + 1,
+               header.get("Requested URL", ""), header.get("Warning", ""))
 
 
 def load_targets(targets: list[str]) -> list[Doc]:
@@ -86,14 +95,16 @@ def load_targets(targets: list[str]) -> list[Doc]:
     for t in targets:
         if re.match(r"https?://", t):
             page = web.fetch(t)
-            if page.text:
+            if page.readable:
                 docs.append(Doc(page.title, page.final_url or t, t, page.text, 1))
             continue
         p = Path(t).expanduser()
         files = sorted(p.rglob("*.md")) + sorted(p.rglob("*.txt")) if p.is_dir() else [p]
         for f in files:
             if f.is_file():
-                docs.append(parse_saved(f))
+                doc = parse_saved(f)
+                if not doc.warning:
+                    docs.append(doc)
     return docs
 
 
@@ -109,32 +120,28 @@ class Passage:
 
 
 def chunk(doc: Doc, size: int = 1100) -> list[Passage]:
-    """Paragraph-aligned chunks of about `size` chars, overlapping by one paragraph."""
-    paras, line = [], doc.body_start
-    for block in re.split(r"\n\s*\n", doc.text):
-        n = block.count("\n") + 1
-        text = block.strip()
-        if len(text) > size * 1.5:
-            # Oversized "paragraph" (some extractors put a whole article on one line): split on sentences.
-            piece = ""
-            for sent in re.split(r"(?<=[.!?])\s+(?=[A-Z0-9\"'(\[])", text):
-                if piece and len(piece) + len(sent) > size:
-                    paras.append((piece, line, line + n - 1))
-                    piece = ""
-                piece = f"{piece} {sent}".strip()
-            if piece:
-                paras.append((piece, line, line + n - 1))
-        elif text:
-            paras.append((text, line, line + n - 1))
-        line += n + 1
+    """Line-aligned chunks of about `size` chars, overlapping by one line when space permits."""
     out, cur = [], []
-    for para in paras:
-        cur.append(para)
-        if sum(len(p[0]) for p in cur) >= size:
-            out.append(Passage(doc, "\n\n".join(p[0] for p in cur), cur[0][1], cur[-1][2]))
-            cur = cur[-1:] if len(cur) > 1 and len(cur[-1][0]) < size // 2 else []
-    if cur and (not out or cur[-1][2] > out[-1].line_to):
-        out.append(Passage(doc, "\n\n".join(p[0] for p in cur), cur[0][1], cur[-1][2]))
+    length = 0
+    # Preserve actual line numbers even with runs of blank lines, tables and long PDFs.
+    for line, raw in enumerate(doc.text.splitlines(), doc.body_start):
+        rest = raw.strip()
+        while rest:
+            cut = len(rest)
+            if cut > size:
+                cut = rest.rfind(" ", size // 2, size)
+                if cut < 0:
+                    cut = size
+            piece, rest = rest[:cut], rest[cut:].lstrip()
+            if cur and length + len(piece) > size:
+                out.append(Passage(doc, "\n".join(t for _, t in cur), cur[0][0], cur[-1][0]))
+                last = cur[-1]
+                cur = [last] if len(cur) > 1 and len(last[1]) + len(piece) <= size else []
+                length = sum(len(t) + 1 for _, t in cur)
+            cur.append((line, piece))
+            length += len(piece) + 1
+    if cur:
+        out.append(Passage(doc, "\n".join(t for _, t in cur), cur[0][0], cur[-1][0]))
     return out
 
 
@@ -153,15 +160,15 @@ def best_window(text: str, qset: set[str], max_chars: int) -> str:
         key = (len(set(inside)), len(inside))
         if key > best_key:
             best_i, best_key = i, key
-    anchor = max(0, hits[best_i][0] - 150)
+    anchor = max(0, hits[best_i][0] - min(150, max_chars // 4))
     starts = [0] + [m.end() for m in re.finditer(r"(?<=[.!?:])\s+|\n+", text) if m.end() <= anchor]
-    start = starts[-1]
+    start = starts[-1] if hits[best_i][0] + span <= starts[-1] + max_chars else anchor
     window = text[start: start + max_chars].strip()
     return ("… " if start > 0 else "") + window + (" …" if start + max_chars < len(text) else "")
 
 
 def find_passages(query: str, targets: list[str], k: int = 8, max_chars: int = 1400,
-                  docs: list[Doc] | None = None) -> str:
+                  docs: list[Doc] | None = None, max_per_source: int = 0) -> str:
     docs = docs if docs is not None else load_targets(targets)
     passages = [p for d in docs for p in chunk(d)]
     if not passages:
@@ -191,6 +198,15 @@ def find_passages(query: str, targets: list[str], k: int = 8, max_chars: int = 1
     scored.sort(key=lambda x: -x[0])
     if not scored:
         return f"No passages mention the query terms ({', '.join(q)}) across {len(docs)} pages."
+    if max_per_source > 0:
+        counts = Counter()
+        selected = []
+        for score, passage in scored:
+            key = _url_key(passage.doc.url) if passage.doc.url else passage.doc.path
+            if counts[key] < max_per_source:
+                counts[key] += 1
+                selected.append((score, passage))
+        scored = selected
     out = [f"Top {min(k, len(scored))} of {N} passages from {len(docs)} pages for: {query}\n"]
     for i, (s, p) in enumerate(scored[:k], 1):
         loc = f"{p.doc.path}:{p.line_from}-{p.line_to}" if not p.doc.path.startswith("http") else p.doc.path
@@ -203,141 +219,286 @@ def find_passages(query: str, targets: list[str], k: int = 8, max_chars: int = 1
 # ---------------------------------------------------------------- citation checking
 
 SOURCE_LINE = re.compile(r"^\s*[-*]?\s*\[(S?\d+)\][:.]?\s*(.+)$")
-URL_RE = re.compile(r"https?://[^\s|)>\]`\"']+")
-QUOTE_RE = re.compile(r"[\"\u201c]([^\"\u201c\u201d\n]{15,600})[\"\u201d]")
+URL_RE = re.compile(r"""https?://[^\s|>\]`"']+""")
+QUOTE_RE = re.compile(r'["“]([^"“”\n]*)["”]')
 TAGS_RE = re.compile(r"\[\s*(S?\d+(?:\s*[,;]\s*S?\d+)*)\s*\]")
 TAG_RE = re.compile(r"S?\d+")
+CITATION_PREFIX = re.compile(r"[ \t*_.,:;()\-–—<>]*")
+
+
+def _urls(text: str) -> list[str]:
+    urls = []
+    for url in URL_RE.findall(text):
+        url = url.rstrip(".,;")
+        while url.endswith(")") and url.count(")") > url.count("("):
+            url = url[:-1]
+        try:
+            if up.urlsplit(url).hostname:
+                urls.append(url)
+        except ValueError:
+            continue
+    return urls
 
 
 def _url_key(url: str) -> str:
-    u = re.sub(r"^https?://(www\.)?", "", url.strip().rstrip("/.,;"))
-    return u.split("#")[0].rstrip("/").lower()
+    # Paths, query strings and version IDs can be case sensitive.
+    u = up.urlsplit(url)
+    return up.urlunsplit((u.scheme, u.netloc.lower(), u.path or "/", u.query, ""))
 
 
-def _sources_index(ws: Path | None) -> dict[str, Path]:
-    idx: dict[str, Path] = {}
-    if ws and (ws / "sources").is_dir():
-        for f in (ws / "sources").rglob("*.md"):
-            head = f.read_text(errors="ignore")[:1500]
-            m = re.search(r"^URL: (\S+)", head, re.M)
-            if m:
-                idx.setdefault(_url_key(m.group(1)), f)
+def _sources_index(ws: Path) -> dict[str, list[Path]]:
+    idx: dict[str, list[Path]] = {}
+    for path in sorted((ws / "sources").rglob("*.md")):
+        doc = parse_saved(path)
+        if doc.warning or not doc.text.strip():
+            continue
+        for key in {_url_key(u) for u in (doc.url, doc.requested_url) if u}:
+            idx.setdefault(key, []).append(path)
     return idx
 
 
-def _source_text(url: str, saved: dict[str, Path], allow_fetch: bool) -> tuple[str, str]:
-    key = _url_key(url)
-    if key in saved:
-        return parse_saved(saved[key]).text, "saved"
-    for variant in (url, url.rstrip("/"), url + "/", url + "#browser"):
+def _source_text(url: str, saved: dict[str, list[Path]], allow_fetch: bool, strict: bool) -> tuple[str, str]:
+    paths = saved.get(_url_key(url), [])
+    if paths:
+        text = parse_saved(paths[0]).text
+        if strict and any(parse_saved(p).text != text for p in paths[1:]):
+            return "", "conflicting snapshots: " + ", ".join(map(str, paths))
+        return text, str(paths[0])
+    if strict:
+        return "", "no saved snapshot"
+    for variant in (url, url + "#browser"):
         hit = web.cache_get(variant)
-        if hit and hit.text:
+        if hit and hit.readable:
             return hit.text, "cache"
     if allow_fetch:
         page = web.fetch(url)
-        if page.text:
+        if page.readable:
             return page.text, "fetched"
     return "", "unavailable"
 
 
-def _fragment_score(fragment: str, haystack: str) -> int:
+def _quote_text(text: str) -> str:
+    # Keep case, signs, inequalities, exponents and unit symbols. The more aggressive
+    # normalization used for search can turn different quantities into identical ones.
+    text = unicodedata.normalize("NFC", text).translate(_QUOTES)
+    text = re.sub(r"\*\*(.+?)\*\*", r"\1", text)
+    return " ".join(text.split())
+
+
+def _quote_score(quote: str, source: str) -> int:
     from rapidfuzz import fuzz
 
-    if fragment in haystack:
-        return 100
-    return int(fuzz.partial_ratio(fragment, haystack))
+    parts = [_quote_text(part) for part in re.split(r"\[(?:\.\.\.|…)\]|\.\.\.|…", quote) if part.strip()]
+    if not parts:
+        return 0
+    pos = 0
+    for part in parts:
+        # A short quote like '5%' must not match '15%', '-5%' or '0.5%'.
+        left = r"(?<!\w)" if part[0].isalnum() else ""
+        if part[0].isdigit():
+            left += r"(?<![+\-<>≤≥])(?<!\d[.,])"
+        right = r"(?!\w)" if part[-1].isalnum() else ""
+        if part[-1].isdigit():
+            right += r"(?![.,]\d)"
+        match = re.compile(left + re.escape(part) + right).search(source, pos)
+        if not match:
+            # Similarity is a diagnostic only. Even a 99% match may invert a conclusion.
+            return min(99, int(fuzz.partial_ratio(_quote_text(quote), source)))
+        pos = match.end()
+    return 100
 
 
-def check_file(md: Path, saved: dict[str, Path], allow_fetch: bool, cache: dict) -> dict:
+def _tags(text: str) -> list[str]:
+    return [tag for group in TAGS_RE.finditer(text) for tag in TAG_RE.findall(group[1])]
+
+
+def check_file(md: Path, saved: dict[str, list[Path]], allow_fetch: bool, cache: dict,
+               strict: bool = False) -> dict:
     text = md.read_text(errors="ignore")
-    head = re.search(r"^#{1,3}\s*(?:Sources|References)\b.*$", text, re.M | re.I)
-    body = text[: head.start()] if head else text
+    head = re.search(r"^#{1,3}[ \t]*(?:Sources|References)[ \t]*:?\s*$", text, re.M | re.I)
+    body = text[:head.start()] if head else text
     src_section = text[head.end():] if head else text
-    sources: dict[str, str] = {}
+    sources, issues = {}, []
     for line in src_section.splitlines():
         m = SOURCE_LINE.match(line)
-        if m and (u := URL_RE.search(m.group(2))):
-            sources[m.group(1)] = u.group(0)
-    used = {t for m in re.finditer(r"\[\s*(S?\d+(?:\s*[,;]\s*S?\d+)*)\s*\]", body) for t in TAG_RE.findall(m.group(1))}
-    rows = []
-    for m in QUOTE_RE.finditer(body):
-        quote = m.group(1).strip()
-        if len(quote.split()) < 4:
-            continue  # a quoted term, not a quotation
-        # The citation is the first tag group or URL after the quote, within the same paragraph or bullet.
-        rest = body[m.end(): m.end() + 600]
-        rest = re.split(r"\n\s*\n|\n\s*[-*] |\n#", rest, maxsplit=1)[0]
-        tm, um = TAGS_RE.search(rest), URL_RE.search(rest)
-        tags: list[str] = []
-        if tm and (not um or tm.start() < um.start()):
-            tags = TAG_RE.findall(tm.group(1))
-        elif um:
-            tags = [um.group(0)]
-            sources.setdefault(um.group(0), um.group(0))
-        if not tags:
-            rows.append({"quote": quote, "tags": [], "status": "uncited", "score": -1, "where": "no citation"})
-            continue
-        frags = [normalize(f) for f in re.split(r"\.\.\.|\u2026|\[\.\.\.\]", quote)]
-        frags = [f for f in frags if len(f.split()) >= 3] or [normalize(quote)]
-        best, where = -1, "unavailable"
-        for tag in tags:
-            url = sources.get(tag)
-            if not url:
-                continue
-            if url not in cache:
-                txt, origin = _source_text(url, saved, allow_fetch)
-                cache[url] = (normalize(txt), origin)
-            hay, origin = cache[url]
+        if m and (urls := _urls(m[2])):
+            if m[1] in sources:
+                issues.append(f"Duplicate source tag [{m[1]}]")
+            sources[m[1]] = urls[0]
+    # Reference numbers printed in the original passage belong to the original author.
+    used = set(_tags(QUOTE_RE.sub("", body)))
+    for tag in sorted(used - sources.keys()):
+        issues.append(f"Missing source URL for [{tag}]")
+
+    def lookup(url):
+        if url not in cache:
+            txt, origin = _source_text(url, saved, allow_fetch, strict)
+            cache[url] = (_quote_text(txt), origin)
+        return cache[url]
+
+    if strict:
+        for tag in sorted(used & sources.keys()):
+            hay, origin = lookup(sources[tag])
             if not hay:
+                issues.append(f"[{tag}] {origin} for {sources[tag]}")
+
+    rows = []
+    for number, line in enumerate(body.splitlines(), 1):
+        if re.search(r'["“”]', QUOTE_RE.sub("", line)):
+            issues.append(f"Line {number} has unmatched quotation marks. Keep each quote on one line.")
+        for m in QUOTE_RE.finditer(line):
+            quote = m[1].strip()
+            rest = line[CITATION_PREFIX.match(line, m.end()).end():]
+            group = TAGS_RE.match(rest)
+            if group:
+                tag = TAG_RE.search(group[1])[0]
+                url = sources.get(tag)
+            elif URL_RE.match(rest):
+                url = next(iter(_urls(rest)), None)
+                tag = url
+            else:
+                tag = url = None
+            hay, origin = lookup(url) if url else ("", "missing citation or URL")
+            score = _quote_score(quote, hay) if hay else -1
+            status = ("uncited" if not tag else "source unavailable" if not hay else
+                      "exact" if score == 100 else "close" if score >= 92 else "NOT FOUND")
+            rows.append(dict(line=number, quote=quote, tag=tag, url=url, status=status, score=score, origin=origin))
+    if not rows:
+        issues.append('No checkable quotes. Include "exact words" [S1] for key evidence.')
+    if strict and md.parent.name == "notes":
+        # A quote in the first finding must not cover all the other findings.
+        in_findings = False
+        pending = set()
+        finding = None
+        quoted = {row["line"] for row in rows}
+        for n, line in enumerate(body.splitlines(), 1):
+            if re.match(r"^#{1,3}\s", line):
+                if not line.startswith("### "):
+                    in_findings = line.strip().lower() == "## findings"
+                    finding = None
+                elif in_findings:
+                    finding = n
+                    pending.add(n)
+            elif n in quoted:
+                pending.discard(finding)
+        for n in sorted(pending):
+            issues.append(f"Finding on line {n} needs its own quoted evidence")
+    return dict(file=md, body=body, sources=sources, issues=issues, rows=rows)
+
+
+def _claim_issues(ws: Path, report: dict) -> list[str]:
+    """Cross-check the review table and report by URL, independent of local source numbering."""
+    verification = ws / "verification.md"
+    if not verification.is_file():
+        return ["Missing verification.md"]
+    claims, issues = {}, []
+    for n, line in enumerate(verification.read_text().splitlines(), 1):
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        cid = cells[0]
+        if not re.fullmatch(r"C\d+", cid):
+            continue
+        if len(cells) != 6 or not all(cells):
+            issues.append(f"verification.md line {n} needs ID, claim, verdict, origins, challenge and evidence")
+            continue
+        _, _, verdict, _, _, evidence = cells
+        if cid in claims:
+            issues.append(f"Duplicate verification ID {cid}")
+        if verdict not in {"Verified", "Limited", "Disputed", "Drop"}:
+            issues.append(f"{cid} has unresolved verdict {verdict}")
+        urls = {_url_key(u) for u in _urls(evidence)}
+        if verdict != "Drop" and not urls:
+            issues.append(f"{cid} needs a primary evidence URL in the last column")
+        claims[cid] = (verdict, urls)
+    if not claims:
+        issues.append("No verification rows found (expected | C1 | claim | verdict | origins | challenge | URLs |)")
+
+    in_findings = False
+    findings = 0
+    seen = set()
+    quote_urls = {}
+    for row in report["rows"]:
+        if row["url"]:
+            quote_urls.setdefault(row["line"], set()).add(_url_key(row["url"]))
+    for n, line in enumerate(report["body"].splitlines(), 1):
+        if re.match(r"^#{1,2}\s+", line):
+            in_findings = line.strip().lower() == "## key findings"
+            continue
+        ids = re.findall(r"<!--\s*(C\d+)\s*-->", line)
+        if in_findings and line.strip():
+            findings += 1
+            if n not in quote_urls:
+                issues.append(f"Line {n} needs a verbatim quote with its source tag")
+            elif ids and not any(quote_urls[n] & claims[cid][1] for cid in ids if cid in claims):
+                issues.append(f"Line {n} needs a quote from the reviewed evidence")
+            if not ids:
+                issues.append(f"Line {n} needs a verification ID such as <!-- C1 -->")
+        if not ids:
+            continue
+        prose = QUOTE_RE.sub("", line)
+        cited = {_url_key(report["sources"][t]) for t in _tags(prose) if t in report["sources"]}
+        for cid in ids:
+            seen.add(cid)
+            if cid not in claims or claims[cid][0] == "Drop":
+                issues.append(f"Line {n} uses unknown or dropped claim {cid}")
                 continue
-            score = min(_fragment_score(f, hay) for f in frags)
-            if score > best:
-                best, where = score, f"[{tag}] ({origin})"
-        status = ("exact" if best == 100 else "close" if best >= 92 else
-                  "NOT FOUND" if best >= 0 else "source unavailable")
-        tags = [t if not t.startswith("http") else t[:80] for t in tags]
-        rows.append({"quote": quote, "tags": tags, "status": status, "score": best, "where": where})
-    return {"file": str(md), "sources": sources, "missing_tags": sorted(used - set(sources), key=lambda x: (len(x), x)),
-            "rows": rows}
+            missing = claims[cid][1] - cited
+            if missing:
+                issues.append(f"Line {n} lacks reviewed evidence for {cid}: {', '.join(sorted(missing))}")
+            if claims[cid][0] in {"Limited", "Disputed"} and not re.search(
+                    rf"\b{claims[cid][0]}\b", prose, re.I):
+                issues.append(f"Line {n} must label {cid} as {claims[cid][0]}")
+    if not findings:
+        issues.append("Missing or empty ## Key findings section")
+    for cid, (verdict, _) in claims.items():
+        if verdict != "Drop" and cid not in seen:
+            issues.append(f"{cid} missing from report. Link the finding or record Drop in verification.md.")
+    return issues
 
 
-def check_citations(target: str, allow_fetch: bool = True, write: bool = True) -> str:
+def audit(target: str, allow_fetch: bool = True, write: bool = True, strict: bool = False) -> tuple[str, bool]:
     p = Path(target).expanduser().resolve()
     if p.is_dir():
         ws = p
-        files = sorted((p / "notes").glob("*.md")) + [f for f in (p / "report.md",) if f.exists()]
+        files = sorted((p / "notes").glob("*.md"))
+        if (p / "report.md").is_file():
+            files.append(p / "report.md")
     else:
         ws = p.parent.parent if p.parent.name == "notes" else p.parent
-        files = [p]
+        files = [p] if p.is_file() else []
     if not files:
-        return f"No notes or report found in {p}"
+        return f"FAIL — No notes or report found in {p}", False
     saved, cache = _sources_index(ws), {}
-    results = [check_file(f, saved, allow_fetch, cache) for f in files]
+    results = [check_file(f, saved, allow_fetch, cache, strict) for f in files]
+    if strict and p.is_dir() and files[-1] == ws / "report.md":
+        results[-1]["issues"].extend(_claim_issues(ws, results[-1]))
     tally = Counter(r["status"] for res in results for r in res["rows"])
     total = sum(tally.values())
-    out = [f"# Citation check\n",
+    passed = total == tally["exact"] and not any(res["issues"] for res in results)
+    status = "PASS" if passed else "REVIEW REQUIRED"
+    mode = "strict, saved sources only" if strict else "quote check"
+    out = [f"# Citation check — {status} ({mode})\n",
            f"{total} quotes checked across {len(files)} file(s): "
-           f"{tally['exact']} exact, {tally['close']} close, **{tally['NOT FOUND']} not found**, "
+           f"{tally['exact']} exact, {tally['close']} close, {tally['NOT FOUND']} not found, "
            f"{tally['source unavailable']} source unavailable, {tally['uncited']} uncited.\n",
-           "Exact and close mean the quote is in the cited source. Fix every NOT FOUND: re-read the source and "
-           "correct the quote, cite the right source, or drop the claim.\n"]
+           "Only exact matches count. Check context, omissions, independence and claim accuracy separately.\n"]
     for res in results:
-        problems = [r for r in res["rows"] if r["status"] not in ("exact", "close")]
-        rel = Path(res["file"]).relative_to(ws) if Path(res["file"]).is_relative_to(ws) else res["file"]
-        n_ok = sum(r["status"] in ("exact", "close") for r in res["rows"])
-        out.append(f"## {rel}: {n_ok}/{len(res['rows'])} quotes verified")
-        if not res["rows"]:
-            out.append("- No checkable quotes. Key claims should carry a verbatim quote: \"exact words\" [S1]")
-        if res["missing_tags"]:
-            out.append(f"- Tags used but missing from Sources (or without a URL): {', '.join(res['missing_tags'])}")
-        for r in problems:
-            q = r["quote"] if len(r["quote"]) <= 160 else r["quote"][:157] + "…"
-            score = f", best match {r['score']}%" if r["score"] >= 0 else ""
-            where = r["where"] if r["score"] >= 0 else (", ".join(r["tags"]) or "no citation")
-            out.append(f"- **{r['status']}**{score} in {where}: \"{q}\"")
+        rows = res["rows"]
+        exact = sum(r["status"] == "exact" for r in rows)
+        out.append(f"## {res['file'].relative_to(ws)}: {exact}/{len(rows)} exact")
+        out.extend(f"- {issue}" for issue in res["issues"])
+        for r in rows:
+            if r["status"] == "exact":
+                continue
+            score = f", similarity {r['score']}%" if r["score"] >= 0 else ""
+            out.append(f"- Line {r['line']} **{r['status']}**{score} [{r['tag'] or '?'}] "
+                       f"({r['origin']}): {r['quote'][:160]}")
         out.append("")
     report = "\n".join(out)
     if write and p.is_dir():
         (ws / "citation-check.md").write_text(report)
         report += f"\n(written to {ws / 'citation-check.md'})"
-    return report
+    return report, passed
+
+
+def check_citations(target: str, allow_fetch: bool = True, write: bool = True, strict: bool = False) -> str:
+    return audit(target, allow_fetch, write, strict)[0]

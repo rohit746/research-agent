@@ -22,8 +22,8 @@ under .cache/web so repeated reads are free.
   web.py crawl URL [--max 25] [--depth 2] [--match SUBSTR] --out DIR
   web.py papers "query" [-n 10] [--since 2022]    # OpenAlex + arXiv
   web.py discuss "query" [-n 10]                  # Hacker News + Reddit threads
-  web.py find "question" DIR|FILE|URL ... [-k 8]   # most relevant passages (BM25), not whole pages
-  web.py check WORKSPACE|NOTES.md|REPORT.md       # verify quoted evidence against cited sources
+  web.py find "question" DIR|FILE|URL ... [-k 8] [--max-per-source N]  # rank passages
+  web.py check WORKSPACE|NOTES.md|REPORT.md [--strict]  # check quotes and reviewed claims
 """
 
 from __future__ import annotations
@@ -66,6 +66,8 @@ BLOCK_MARKERS = (
     "security verification",
     "attention required",
     "enable javascript and cookies",
+    "cookies must be enabled",
+    "enable cookies",
 )
 
 
@@ -83,12 +85,21 @@ class Page:
     links: list[str] = field(default_factory=list)
     error: str = ""
     js_app: bool = False  # HTML looks like a client-rendered app shell
+    fetched_at: str = field(default_factory=lambda: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+
+    @property
+    def readable(self) -> bool:
+        return not self.error and self.status < 400 and bool(self.text.strip())
 
     def header(self) -> str:
-        meta = [f"# {self.title or '(untitled)'}", f"URL: {self.final_url or self.url}"]
-        for label, val in (("Site", self.site), ("Author", self.author), ("Date", self.date)):
+        title = " ".join(self.title.split()) or "(untitled)"
+        meta = [f"# {title}", f"URL: {self.final_url or self.url}"]
+        if self.final_url and self.final_url != self.url:
+            meta.append(f"Requested URL: {self.url}")
+        for label, val in (("Site", self.site), ("Author", self.author), ("Date", self.date),
+                           ("Retrieved UTC", self.fetched_at)):
             if val:
-                meta.append(f"{label}: {val}")
+                meta.append(f"{label}: {' '.join(val.split())}")
         meta.append(f"Fetched via: {self.method} · {len(self.text):,} chars")
         return "\n".join(meta)
 
@@ -108,14 +119,17 @@ def cache_get(key: str) -> Page | None:
     p = cache_path(key)
     if p.exists() and time.time() - p.stat().st_mtime < CACHE_TTL:
         try:
-            return Page(**json.loads(p.read_text()))
+            data = json.loads(p.read_text())
+            data.setdefault("fetched_at", "")  # legacy entries have no retrieval timestamp
+            page = Page(**data)
+            return page if page.readable else None
         except Exception:
             return None
     return None
 
 
 def cache_put(key: str, page: Page) -> None:
-    if page.error or not page.text:
+    if not page.readable:
         return
     CACHE.mkdir(parents=True, exist_ok=True)
     cache_path(key).write_text(json.dumps(asdict(page)))
@@ -289,7 +303,7 @@ def fetch_hn(url: str) -> Page | None:
 
 def rewrite_url(url: str) -> str:
     # arXiv abstract pages are thin; the PDF has the content. Prefer the HTML render when present.
-    m = re.match(r"https?://arxiv\.org/(?:abs|pdf)/([\w.\-/]+?)(?:\.pdf)?(?:v\d+)?$", url)
+    m = re.match(r"https?://arxiv\.org/(?:abs|pdf)/([\w.\-/]+?)(?:\.pdf)?$", url)
     if m:
         return f"https://arxiv.org/pdf/{m.group(1)}"
     if "github.com" in url and "/blob/" in url:
@@ -374,6 +388,8 @@ class Browser:
                 p.mouse.wheel(0, 2500)
                 p.wait_for_timeout(400)
             page.status = resp.status if resp else 0
+            if page.status >= 400:
+                page.error = f"HTTP {page.status}"
             page.final_url = p.url
             html = p.content()
             page.text, meta, page.links = extract_html(html, p.url)
@@ -446,7 +462,8 @@ def fetch_special(url: str) -> Page | None:
     return None
 
 
-def fetch(url: str, force_browser: bool = False, browser: Browser | None = None, use_cache: bool = True) -> Page:
+def fetch(url: str, force_browser: bool = False, browser: Browser | None = None, use_cache: bool = True,
+          defer_browser: bool = False) -> Page:
     url = url.strip()
     if not re.match(r"https?://", url):
         url = "https://" + url
@@ -459,13 +476,15 @@ def fetch(url: str, force_browser: bool = False, browser: Browser | None = None,
         target = rewrite_url(url)
         page = Page(url=url, error="skipped") if force_browser else fetch_http(target)
         page.url = url
+        if defer_browser and needs_browser(page):
+            return page  # multi renders these sequentially before trying the archive
         if force_browser or needs_browser(page):
             own = browser is None
             b = browser or Browser()
             bp = b.fetch(target)
             if own:
                 b.close()
-            if len(bp.text) > len(page.text) or (page.error and not bp.error):
+            if bp.readable and (not needs_browser(bp) or len(bp.text) > len(page.text)):
                 bp.url = url
                 page = bp
         if needs_browser(page):
@@ -477,7 +496,7 @@ def fetch(url: str, force_browser: bool = False, browser: Browser | None = None,
 
 def render(page: Page, max_chars: int, offset: int = 0, show_links: bool = False) -> str:
     if page.error and not page.text:
-        return f"# FAILED: {page.url}\nError: {page.error}\nTip: retry with --browser, try an archived copy (https://web.archive.org/web/2026/{page.url}), or use the Playwright MCP browser."
+        return f"# FAILED: {page.url}\nError: {page.error}\nTip: retry with --browser, try an archived copy (https://web.archive.org/web/{time.strftime('%Y')}/{page.url}), or use the Playwright MCP browser."
     body = page.text[offset: offset + max_chars] if max_chars else page.text[offset:]
     out = [page.header()]
     if page.error:
@@ -751,7 +770,7 @@ def cmd_search(a):
 
 def cmd_fetch(a):
     page = fetch(a.url, force_browser=a.browser, use_cache=not a.no_cache)
-    if getattr(a, "find", None) and page.text:
+    if getattr(a, "find", None) and page.readable:
         import evidence
 
         doc = evidence.Doc(page.title, page.final_url or page.url, page.final_url or page.url, page.text, 1)
@@ -770,10 +789,12 @@ def save_pages(pages: list[Page], out: Path, preview: int) -> list[Path]:
     saved: list[Path] = []
     say(f"Saved to {out}/\n")
     for i, p in enumerate(pages, 1):
-        if p.error and not p.text:
-            say(f"{i}. FAILED {p.url} — {p.error}")
+        if not p.readable:
+            say(f"{i}. FAILED {p.url} — {p.error or 'empty or unavailable'}")
             continue
-        name = f"{slugify(up.urlparse(p.final_url or p.url).netloc.removeprefix('www.'), 30)}--{slugify(p.title or p.url, 50)}.md"
+        key = hashlib.sha256(p.url.encode()).hexdigest()[:12]
+        host = slugify(up.urlparse(p.final_url or p.url).netloc.removeprefix("www."), 30)
+        name = f"{host}--{slugify(p.title or p.url, 50)}--{key}.md"
         (out / name).write_text(render(p, 0))
         saved.append(out / name)
         snippet = re.sub(r"\s+", " ", p.text[:preview]).strip()
@@ -787,14 +808,14 @@ def save_pages(pages: list[Page], out: Path, preview: int) -> list[Path]:
 def cmd_multi(a):
     urls = list(dict.fromkeys(a.urls))
     with cf.ThreadPoolExecutor(max_workers=8) as ex:
-        pages = list(ex.map(lambda u: fetch(u, browser=_NoBrowser()), urls))
+        pages = list(ex.map(lambda u: fetch(u, defer_browser=True, use_cache=not a.no_cache), urls))
     # second pass: pages that need JS rendering, one shared browser, sequential
     b = None
     for i, p in enumerate(pages):
         if needs_browser(p) and not p.method.startswith(("youtube", "reddit", "hn")) and "cached" not in p.method:
             b = b or Browser()
             bp = b.fetch(rewrite_url(p.url))
-            if len(bp.text) > len(p.text):
+            if bp.readable and (not needs_browser(bp) or len(bp.text) > len(p.text)):
                 bp.url = p.url
                 pages[i] = bp
             if needs_browser(pages[i]):
@@ -808,7 +829,7 @@ def cmd_multi(a):
         import evidence
 
         say(f"\n## Passages most relevant to: {a.find}\n")
-        say(evidence.find_passages(a.find, [str(p) for p in saved], getattr(a, "k", 8)))
+        say(evidence.find_passages(a.find, [str(p) for p in saved], getattr(a, "k", 8), max_per_source=2))
 
 
 class _NoBrowser(Browser):
@@ -919,13 +940,22 @@ def cmd_discuss(a):
 def cmd_find(a):
     import evidence
 
-    say(evidence.find_passages(a.query, a.targets, a.k))
+    say(evidence.find_passages(a.query, a.targets, a.k, max_per_source=a.max_per_source))
+
+
+def cmd_style(a):
+    import style
+
+    say(style.check_style(a.target, level=a.level))
 
 
 def cmd_check(a):
     import evidence
 
-    say(evidence.check_citations(a.target, allow_fetch=not a.offline))
+    report, passed = evidence.audit(a.target, allow_fetch=not a.offline, strict=a.strict)
+    say(report)
+    if a.strict and not passed:
+        raise SystemExit(1)
 
 
 def main():
@@ -954,6 +984,7 @@ def main():
     m = sub.add_parser("multi", help="fetch many URLs in parallel and save each as a Markdown file")
     m.add_argument("urls", nargs="+")
     m.add_argument("--out", required=True)
+    m.add_argument("--no-cache", action="store_true", help="refresh saved pages for time-sensitive research")
     m.add_argument("--preview", type=int, default=400)
     m.add_argument("--find", metavar="QUESTION", help="after saving, also return the most relevant passages across all pages")
     m.add_argument("-k", "-n", type=int, default=8, help="passages to return with --find")
@@ -985,12 +1016,20 @@ def main():
     fd.add_argument("query")
     fd.add_argument("targets", nargs="+", help="folders of saved pages, .md files, or URLs")
     fd.add_argument("-k", "-n", type=int, default=8, help="number of passages")
+    fd.add_argument("--max-per-source", type=int, default=0, help="cap hits per source (0 for unlimited)")
     fd.set_defaults(fn=cmd_find)
 
     ck = sub.add_parser("check", help='verify every "quote" [S#] in notes/report against the cited source')
     ck.add_argument("target", help="a research workspace folder, a notes file or a report")
     ck.add_argument("--offline", action="store_true", help="only use saved/cached pages, never fetch")
+    ck.add_argument("--strict", action="store_true", help="require saved evidence and exact quotes, audit workspace report against verification.md, exit 1 on issues")
     ck.set_defaults(fn=cmd_check)
+
+    sy = sub.add_parser("style", help="check a report against ASD-STE100 writing rules (STE80: sentence and paragraph length, voice)")
+    sy.add_argument("target", help="a report.md, any Markdown file, or a workspace folder")
+    sy.add_argument("--level", choices=["ste", "strict"], default="ste",
+                    help="ste: 80%% of sentences meet the hard rules; strict: 100%%, and passive/-ing count too")
+    sy.set_defaults(fn=cmd_style)
 
     a = ap.parse_args()
     a.fn(a)

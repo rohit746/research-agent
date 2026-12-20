@@ -45,8 +45,14 @@ Use these during reconnaissance and in researcher briefs. Every URL below can be
 ## Data and statistics
 - Official statistics (national statistics offices, World Bank `https://data.worldbank.org`, OECD, Our World in Data, FRED). Report the units, the year and the definition used. Download CSV data when it is available and compute from it rather than quoting third-hand figures.
 
+## Cross-domain comparisons and forecasts
+- Define the comparison before collecting numbers. Check geography, time, denominator, selection, measurement method, currency year and whether the values are realized or projected. Keep incompatible estimates separate.
+- Show the calculation and test the most uncertain input. For instance, 80 versus 60 is 33% higher using 60 as the base. In the other direction, 60 is 25% lower using 80 as the base.
+- For forecasts, start with an observed base rate where available. Give assumptions for each scenario and observable signs that would change the conclusion. Avoid assigning probabilities without a defensible basis.
+- For disputed causal claims, compare competing explanations against the same observations. Identify a test that would distinguish them, and say when the available evidence cannot do so.
+
 ## Fallbacks for hard-to-get pages
 1. `tools/web.py fetch URL --browser`
-2. Wayback, which `web.py` tries automatically: `https://web.archive.org/web/2026/<url>`
+2. Wayback, which `web.py` tries automatically: `https://web.archive.org/web/<year>/<url>`
 3. Playwright MCP browser: navigate, snapshot, click through. The persistent profile allows a manual login once.
 4. Look for the same content elsewhere: the author's own site, a preprint server, a press release, syndicated copies.

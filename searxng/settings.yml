@@ -1,0 +1,41 @@
+# SearXNG config for the research agent: a private, local meta-search engine.
+# Served only on 127.0.0.1. The secret key comes from SEARXNG_SECRET (see tools/searxng.sh).
+use_default_settings: true
+
+general:
+  instance_name: research-agent
+
+server:
+  limiter: false          # local, single user: no bot limiter needed
+  image_proxy: false
+  public_instance: false
+
+search:
+  formats: [html, json]   # json is what tools/web.py reads
+  safe_search: 0
+  default_lang: en
+
+outgoing:
+  request_timeout: 4.0
+  max_request_timeout: 8.0
+  pool_maxsize: 20
+
+# Spread queries over many engines, so one engine rate-limiting or showing a CAPTCHA
+# barely matters. Entries override the defaults by name.
+engines:
+  - name: bing
+    disabled: false
+  - name: brave
+    disabled: false
+  - name: google
+    disabled: false
+  - name: yahoo
+    disabled: false
+  - name: qwant
+    disabled: false
+  - name: startpage
+    inactive: false
+    disabled: false
+  - name: mojeek
+    inactive: false
+    disabled: false

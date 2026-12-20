@@ -8,6 +8,7 @@
 #   "pymupdf>=1.26",
 #   "playwright>=1.55",
 #   "youtube-transcript-api>=1.2",
+#   "rapidfuzz>=3.10",
 # ]
 # ///
 """Web research toolkit: search, fetch full page text, crawl, papers, discussions.
@@ -21,6 +22,8 @@ under .cache/web so repeated reads are free.
   web.py crawl URL [--max 25] [--depth 2] [--match SUBSTR] --out DIR
   web.py papers "query" [-n 10] [--since 2022]    # OpenAlex + arXiv
   web.py discuss "query" [-n 10]                  # Hacker News + Reddit threads
+  web.py find "question" DIR|FILE|URL ... [-k 8]   # most relevant passages (BM25), not whole pages
+  web.py check WORKSPACE|NOTES.md|REPORT.md       # verify quoted evidence against cited sources
 """
 
 from __future__ import annotations
@@ -525,6 +528,7 @@ def ddg_html_search(query: str, n: int, timelimit: str | None = None) -> list[di
         params["df"] = timelimit
     out, page = [], 0
     while len(out) < n and page < 3:
+        rate_slot("duckduckgo", 2.0)
         r = http_get("https://html.duckduckgo.com/html/?" + up.urlencode(params), timeout=20)
         if r.status_code != 200 or "anomaly" in r.text[:20000].lower():
             log("duckduckgo-html: rate-limited (bot challenge)")
@@ -588,12 +592,107 @@ def browser_bing_search(query: str, n: int, timelimit: str | None = None) -> lis
     return [dict(r, href=_bing_target(r["href"])) for r in rows if r.get("href")]
 
 
+SEARXNG_URL = os.environ.get("SEARXNG_URL", "http://127.0.0.1:8888").rstrip("/")
+SEARCH_CACHE = ROOT / ".cache" / "search"
+SEARCH_TTL = 60 * 60 * 24  # 1 day: shared by every researcher, process and the MCP server
+_searxng_ok: bool | None = None
+
+
+def rate_slot(name: str, min_interval: float) -> None:
+    """Cross-process rate limiter. Reserves the next free time slot under a file lock, then sleeps
+    until it, so parallel researchers space out their queries instead of tripping engine blocks."""
+    import fcntl
+
+    path = ROOT / ".cache" / f"rate-{name}"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a+") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        try:
+            f.seek(0)
+            last = float(f.read().strip() or 0)
+            slot = max(time.time(), last + min_interval)
+            f.seek(0)
+            f.truncate()
+            f.write(f"{slot:.3f}")
+            f.flush()
+        finally:
+            fcntl.flock(f, fcntl.LOCK_UN)
+    if (wait := slot - time.time()) > 0:
+        time.sleep(wait)
+
+
+def searxng_available() -> bool:
+    global _searxng_ok
+    if _searxng_ok is None:
+        try:
+            from curl_cffi import requests as creq
+
+            _searxng_ok = creq.get(f"{SEARXNG_URL}/healthz", timeout=2).status_code == 200
+        except Exception:
+            _searxng_ok = False
+        if not _searxng_ok:
+            log("SearXNG not running (start it with tools/searxng.sh start); using fallback engines")
+    return _searxng_ok
+
+
+def searxng_search(query: str, n: int, news: bool = False, timelimit: str | None = None) -> list[dict]:
+    """Local SearXNG meta-search (Google, Bing, Yahoo, Mojeek… at once). It pauses engines that block it."""
+    from curl_cffi import requests as creq
+
+    out, page = [], 1
+    while len(out) < n and page <= 3:
+        params = {"q": query, "format": "json", "language": "en", "pageno": page,
+                  "categories": "news" if news else "general"}
+        if timelimit:
+            params["time_range"] = {"d": "day", "w": "week", "m": "month", "y": "year"}[timelimit]
+        rate_slot("searxng", 1.0)
+        r = creq.get(f"{SEARXNG_URL}/search?" + up.urlencode(params), timeout=20)
+        results = r.json().get("results", []) if r.status_code == 200 else []
+        if not results:
+            break
+        for x in results:
+            out.append({"title": x.get("title", ""), "href": x.get("url", ""), "body": x.get("content", ""),
+                        "date": x.get("publishedDate") or "", "source": ", ".join(x.get("engines", [])[:3])})
+        page += 1
+    return out
+
+
 def run_search(query: str, n: int, news: bool = False, timelimit: str | None = None, backend: str = "auto") -> list[dict]:
-    """DuckDuckGo HTML first, then other engines (via ddgs) until we have n results with real absolute URLs."""
+    """Cached search. Results are shared across processes for a day, so parallel researchers
+    asking the same thing cost one query."""
+    key = json.dumps([query.strip().lower(), n, news, timelimit, backend])
+    path = SEARCH_CACHE / (hashlib.sha256(key.encode()).hexdigest()[:24] + ".json")
+    if path.exists() and time.time() - path.stat().st_mtime < SEARCH_TTL:
+        try:
+            return json.loads(path.read_text())
+        except Exception:
+            pass
+    res = _search_live(query, n, news, timelimit, backend)
+    if res:
+        SEARCH_CACHE.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(res))
+    return res
+
+
+def _search_live(query: str, n: int, news: bool = False, timelimit: str | None = None, backend: str = "auto") -> list[dict]:
+    """SearXNG first; then DuckDuckGo HTML, Bing in a headless browser and other engines (via ddgs)
+    until we have n results with real absolute URLs."""
     from ddgs import DDGS
 
     backends = SEARCH_BACKENDS if backend == "auto" else backend.split(",")
     seen, out = set(), []
+    if backend in ("auto", "searxng") and searxng_available():
+        try:
+            for r in searxng_search(query, n, news, timelimit):
+                k = r["href"].split("#")[0].rstrip("/")
+                if r["href"].startswith("http") and k not in seen:
+                    seen.add(k)
+                    r["_url"], r["_engine"] = r["href"], "searxng"
+                    out.append(r)
+        except Exception as e:
+            log(f"searxng failed: {type(e).__name__}: {str(e)[:120]}")
+        if len(out) >= n or backend == "searxng":
+            return out[:n]
     if not news and backend == "auto":
         try:
             for r in ddg_html_search(query, n, timelimit):
@@ -645,7 +744,7 @@ def cmd_search(a):
         return
     for i, r in enumerate(res, 1):
         date = f" ({r['date'][:10]})" if r.get("date") else ""
-        src = f" — {r['source']}" if r.get("source") else ""
+        src = f" — {r['source']}" if r.get("source") and r.get("_engine") != "searxng" else ""
         say(f"{i}. {r.get('title', '').strip()}{date}{src}\n   {r['_url']}\n   {(r.get('body') or '').strip()[:300]}\n")
 
 
@@ -794,6 +893,18 @@ def cmd_discuss(a):
     say("\nRead a thread in full with: web.py fetch <thread url>")
 
 
+def cmd_find(a):
+    import evidence
+
+    say(evidence.find_passages(a.query, a.targets, a.k))
+
+
+def cmd_check(a):
+    import evidence
+
+    say(evidence.check_citations(a.target, allow_fetch=not a.offline))
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -842,6 +953,17 @@ def main():
     d.add_argument("query")
     d.add_argument("-n", type=int, default=10)
     d.set_defaults(fn=cmd_discuss)
+
+    fd = sub.add_parser("find", help="rank the most relevant passages across saved pages, folders or URLs (BM25)")
+    fd.add_argument("query")
+    fd.add_argument("targets", nargs="+", help="folders of saved pages, .md files, or URLs")
+    fd.add_argument("-k", type=int, default=8)
+    fd.set_defaults(fn=cmd_find)
+
+    ck = sub.add_parser("check", help='verify every "quote" [S#] in notes/report against the cited source')
+    ck.add_argument("target", help="a research workspace folder, a notes file or a report")
+    ck.add_argument("--offline", action="store_true", help="only use saved/cached pages, never fetch")
+    ck.set_defaults(fn=cmd_check)
 
     a = ap.parse_args()
     a.fn(a)

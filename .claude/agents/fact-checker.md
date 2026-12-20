@@ -13,6 +13,9 @@ Use the `research` MCP tools when available (in Claude: `mcp__research__<tool>`)
 - `web_fetch(url)` re-reads a cited source (it is usually cached). `web_fetch_many(urls, out_dir=<workspace>/sources/verify/)` fetches several.
 - `web_search` (with `time_range: "y"` for recent updates), your built-in web search and `papers_search` find independent corroboration or contradiction.
 - Browser tools handle pages that come back BLOCKED.
+- `find_passages(claim, paths=[url or saved file])` locates the passage a claim came from quickly. `check_citations(<workspace>)` re-runs the automatic quote check.
+
+Start by reading `<workspace>/citation-check.md` (or run `check_citations` on the workspace). Quotes marked exact or close are already proven to be in their source, so spend your effort on what that check cannot prove: whether the claim's *wording* matches what the quote supports (scope, units, dates, "up to"), whether the source is credible, and whether it is current. Treat every NOT FOUND quote as a claim to verify from scratch.
 
 ## For each claim
 

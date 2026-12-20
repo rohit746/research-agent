@@ -18,6 +18,13 @@ echo "→ Installing headless Chromium for tools/web.py"
 echo "→ Installing browser for the Playwright MCP server"
 npx -y @playwright/mcp@0.0.88 install-browser chrome-for-testing
 
+if command -v docker >/dev/null && docker info >/dev/null 2>&1; then
+  echo "→ Starting local SearXNG search engine (Docker, 127.0.0.1:8888)"
+  tools/searxng.sh start
+else
+  echo "(optional) Install Docker or OrbStack, then run tools/searxng.sh start, for the most reliable search."
+fi
+
 echo "→ Smoke test"
 tools/web.py fetch https://example.com --max-chars 200 --no-cache | head -5
 

@@ -27,6 +27,8 @@ The toolkit is also an **MCP server**, [`tools/mcp_server.py`](tools/mcp_server.
 | `web_fetch` / `web_fetch_many` | read pages in full (HTML, PDF, arXiv, YouTube, Reddit, HN, JS apps, Wayback fallback) |
 | `web_crawl` | crawl a docs site or section |
 | `papers_search` / `discussions_search` | OpenAlex + arXiv / Hacker News + Reddit |
+| `find_passages` | most relevant passages across saved pages, with `file:line` |
+| `check_citations` | verify every `"quote" [S#]` appears in its cited source |
 | `research_workspace` / `research_library` | create or reuse a run folder, and list past reports, in the central library `research/` |
 
 Register it with any MCP client as a stdio server:
@@ -82,9 +84,15 @@ tools/web.py search "query" -n 10 [--news] [--time d|w|m|y]   # several engines,
 tools/web.py fetch URL [--offset N] [--links] [--browser]      # one page as full clean Markdown
 tools/web.py multi URL1 URL2 ... --out DIR                     # parallel fetch → one .md per page
 tools/web.py crawl URL --out DIR --max 25 --depth 2            # crawl a docs site or section
+tools/web.py find "question" DIR|FILE|URL ...                  # most relevant passages (BM25) with file:line
+tools/web.py check WORKSPACE|NOTES.md|REPORT.md                # verify every "quote" [S#] against its source
 tools/web.py papers "query" --since 2023                       # OpenAlex + arXiv, with citation counts
 tools/web.py discuss "query"                                   # Hacker News + Reddit threads
 ```
+
+How `search` works: it queries a local **SearXNG** first (`tools/searxng.sh start`; Docker; Google, Bing, Yahoo and Mojeek at once, with blocked engines paused automatically). If that is down, it falls back to DuckDuckGo, then Bing rendered in headless Chromium, then other engines. Results are cached for a day and shared by every researcher. A cross-process rate limiter spaces out queries so parallel researchers don't get blocked.
+
+**Evidence you can check.** Researchers back every finding with verbatim quotes, `"exact words" [S2]`. `check` then confirms each quote really appears in the cited source (exact, close or NOT FOUND) with no model calls. On an earlier test report it caught a quote cited to the wrong page and a "quote" that was really a paraphrase. A report isn't finished until it has zero NOT FOUND quotes. `find` ranks passages across saved pages, so agents read the relevant 1-2k characters instead of 100k-character pages, which saves a lot of Pro usage.
 
 How `fetch` gets content:
 

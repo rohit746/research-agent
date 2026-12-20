@@ -21,6 +21,8 @@ Use the **`research` MCP server** tools when they are available (in Claude they 
 | `web_fetch_many` | fetches up to 40 URLs in parallel into an `out_dir`, one `.md` each | `tools/web.py multi URL... --out DIR` |
 | `web_crawl` | crawls a docs site or section | `tools/web.py crawl URL --out DIR` |
 | `papers_search` | OpenAlex + arXiv, with citation counts | `tools/web.py papers "q" --since 2023` |
+| `find_passages` | the most relevant passages across saved pages, folders or URLs, with `file:line` | `tools/web.py find "question" DIR` |
+| `check_citations` | verifies every `"quote" [S#]` against the cited source; writes `citation-check.md` | `tools/web.py check <ws>` |
 | `discussions_search` | Hacker News + Reddit threads | `tools/web.py discuss "q"` |
 | `research_workspace` | creates or reuses the workspace folder in the central library | `mkdir -p research/<date>-<slug>/{notes,sources}` |
 | `research_library` | lists past reports | `ls research/` |
@@ -43,7 +45,7 @@ Use your own built-in web search as a second engine too. Use a browser tool (suc
 
 ## Phase 1: Reconnaissance (you, about 5 minutes)
 
-Map the territory before splitting the work. Run 3-5 searches (`web_search` plus your built-in search, and `papers_search` or `discussions_search` when relevant). Read 2-4 overview sources in full with `web_fetch_many` (`out_dir` = `<ws>/sources/00-recon`). Learn the vocabulary, the main entities and sub-areas, the current state, and where experts disagree. See `playbooks.md` in this skill folder for good sources by topic type.
+Map the territory before splitting the work. Run 3-5 searches (`web_search` plus your built-in search, and `papers_search` or `discussions_search` when relevant). Save 2-4 overview sources with `web_fetch_many` (`out_dir` = `<ws>/sources/00-recon`), then read them, using `find_passages` on long ones. Learn the vocabulary, the main entities and sub-areas, the current state, and where experts disagree. See `playbooks.md` in this skill folder for good sources by topic type.
 
 Write `<ws>/plan.md`:
 
@@ -83,6 +85,8 @@ If you cannot spawn subagents, or the depth is `quick`, investigate the sub-ques
 
 ## Phase 3: Synthesize and find gaps
 
+Run `check_citations` on the workspace. Every finding should carry verbatim quotes, and each quote is checked against its source. If a notes file has NOT FOUND or uncited quotes, fix them (use `find_passages` on the cited source to find what it really says) or drop those claims.
+
 Read every notes file. Then list:
 - contradictions between researchers;
 - important claims resting on one weak source;
@@ -93,7 +97,7 @@ For `deep` (or `standard` with major gaps), run a **second wave**: 2-4 researche
 
 ## Phase 4: Verify
 
-Choose the load-bearing claims: the ones the conclusions depend on, plus every specific number, date, ranking, "first/only/largest" claim and quote. Spawn one **`fact-checker`** subagent (method: `fact-checker.md` in this skill folder) with the workspace path and the claims as a numbered list, each with its source URL. Without subagents, or for `quick`, check them yourself and write `<ws>/verification.md`.
+Choose the load-bearing claims: the ones the conclusions depend on, plus every specific number, date, ranking, "first/only/largest" claim and quote. Spawn one **`fact-checker`** subagent (method: `fact-checker.md` in this skill folder) with the workspace path and the claims as a numbered list, each with its source URL. It starts from `citation-check.md`, so it spends its effort on whether claims are worded correctly and are current, rather than on whether quotes exist. Without subagents, or for `quick`, check them yourself and write `<ws>/verification.md`.
 
 Apply the results. Fix whatever needs correction or is outdated, drop unsupported or contradicted claims (or present them explicitly as disputed), and lower the confidence of single-source claims.
 
@@ -120,16 +124,19 @@ Write `<ws>/report.md`. Renumber sources globally as [1], [2], … across all no
 ## What to watch                         <!-- upcoming events, pending studies, signals; for evolving topics -->
 
 ## Methodology
-<sub-questions investigated, the source types used, verification summary (X verified, Y corrected, Z dropped), known limitations such as paywalled or blocked sources and the date cutoff>
+<sub-questions investigated, the source types used, citation check (N/N quotes verified), verification summary (X verified, Y corrected, Z dropped), known limitations such as paywalled or blocked sources and the date cutoff>
 
 ## Sources
 [1] <title>. <author/org>, <publisher>, <date>. <URL>
 ```
 
 Rules for the report:
+- Back key findings with the verbatim quotes from the notes: `"exact words" [3]`. Use double quotes **only** for verbatim quotations. Labels, personas and paraphrases go in italics or plain text.
 - Use only facts from the notes and the verification file. Don't add new facts from memory. If background context is needed, label it.
 - Every factual sentence has a citation. Opinions and interpretation are worded as such.
 - Where it helps, add a comparison table, a timeline or a simple Mermaid diagram.
+
+Then run `check_citations` on the workspace one last time. The report must have **zero NOT FOUND** quotes. Put the result (such as "41/41 quotes verified against their sources") in the Methodology section.
 
 ## Phase 6: Hand off
 

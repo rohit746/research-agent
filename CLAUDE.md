@@ -10,7 +10,7 @@ This project is a deep-research workstation. Every session here is about researc
 
 ## Tools (in order of preference)
 
-When the `research` MCP server is connected (it is in T3 Code), its tools are the same toolkit with no shell needed: `web_search`, `web_fetch`, `web_fetch_many`, `web_crawl`, `papers_search`, `discussions_search`, `research_workspace` and `research_library`. Use them and the CLI below interchangeably.
+When the `research` MCP server is connected (it is in T3 Code), its tools are the same toolkit with no shell needed: `web_search`, `web_fetch`, `web_fetch_many`, `web_crawl`, `papers_search`, `discussions_search`, `find_passages`, `check_citations`, `research_workspace` and `research_library`. Use them and the CLI below interchangeably.
 
 1. **`tools/web.py`**, the main scraper. Run it from the project root. It returns the full clean text, where WebFetch only returns a summary.
    - `tools/web.py search "query" -n 10 [--news] [--time d|w|m|y]` searches several engines, no API key.
@@ -19,6 +19,9 @@ When the `research` MCP server is connected (it is in T3 Code), its tools are th
    - `tools/web.py crawl URL --out DIR [--max 25] [--depth 2] [--match substr]` crawls a docs site, blog or section.
    - `tools/web.py papers "query" [--since 2023]` searches academic papers (OpenAlex + arXiv), with citation counts and open-access PDF links.
    - `tools/web.py discuss "query"` finds Hacker News and Reddit threads, for practitioner opinions and real-world experience.
+   - `tools/web.py find "question" DIR|FILE|URL` ranks the most relevant passages across saved pages, with `file:line`. Use it instead of reading long pages end to end.
+   - `tools/web.py check WORKSPACE|FILE` verifies every `"quote" [S#]` against the cited source (exact / close / NOT FOUND).
+   - Search goes through a local **SearXNG** (`tools/searxng.sh start`, Docker), with fallbacks. Results are cached for a day and rate-limited across all processes.
 2. **WebSearch** (built in) is a second search engine with different ranking. Use it alongside `web.py search`.
 3. **Playwright MCP browser** (`mcp__playwright__*`) is for pages that need interaction: clicking, scrolling, filling search forms, "load more", logins, or anything `web.py` reports as BLOCKED. The profile persists in `.cache/browser-profile`, so the user can log in to a site once.
 4. **WebFetch** is only a last resort, because it summarizes and loses detail.
@@ -35,6 +38,7 @@ When the `research` MCP server is connected (it is in T3 Code), its tools are th
   2. Reputable secondary sources: established outlets and expert reviewers.
   3. Community sources (forums, Reddit, HN): good for lived experience and sentiment, weak for facts.
   4. Content farms and SEO listicles: avoid them, never cite them alone.
+- **Quote your evidence.** Key claims carry a verbatim quote right before their citation: `"exact words" [S2]`. Double quotes are only for verbatim quotations. `check_citations` must report zero NOT FOUND before a report is done.
 - **Triangulate.** Load-bearing claims (numbers, dates, "first/largest/best", quotes) need two independent sources or one authoritative primary source.
 - **Record dates.** Note the publication date of every source. For fast-moving topics, search with `--time y` or `--news` and state how current the information is.
 - **Keep disagreements.** When sources conflict, report both sides with their evidence instead of picking one silently.

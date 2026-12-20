@@ -12,6 +12,7 @@ Give it any question. Parallel agents examine the original sources, a fact-check
 ![MCP](https://img.shields.io/badge/MCP-server-000000)
 ![SearXNG](https://img.shields.io/badge/search-SearXNG-3050FF)
 ![No API keys](https://img.shields.io/badge/API%20keys-none%20required-2EA44F)
+![License: MIT](https://img.shields.io/badge/license-MIT-yellow)
 
 [Quick start](#-quick-start) · [How it works](#-how-it-works) · [Evidence checks](#-evidence-you-can-check) · [Toolkit](#-the-toolkit) · [Use it everywhere](#-use-it-from-every-project)
 
@@ -272,3 +273,7 @@ These services need API keys, and most have a free tier. Add them to `.mcp.json`
 
 - **Exa**, **Tavily** or **Brave Search** for search APIs of higher quality.
 - **Firecrawl** for managed scraping of difficult sites.
+
+## 📄 License
+
+This project uses the [MIT License](LICENSE).

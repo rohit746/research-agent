@@ -1,6 +1,6 @@
 .cache/
 .playwright-mcp/
-research/*/sources/
+research/
 scrapes/*/pages/
 .claude/settings.local.json
 __pycache__/

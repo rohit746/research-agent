@@ -22,6 +22,8 @@ This project is a deep-research workstation. Every session here is about researc
 4. **WebFetch** is only a last resort, because it summarizes and loses detail.
 5. Local CLIs: `gh` (GitHub repos, issues, code search), `yt-dlp` (video metadata), `pdftotext`.
 
+**Shell rules** (so pre-approved permissions apply and the user isn't prompted): call `tools/web.py ...` directly from the project root, never `python3 tools/web.py`. Use one simple command per Bash call: no shell variables, `for` loops, `cd ... &&` chains or pipes into other programs. Pass several URLs to a single `tools/web.py multi` call instead of looping. To look inside saved files, use the Read and Grep tools rather than `cat`, `sed` or `grep`.
+
 ## Research standards
 
 - **Read sources in full.** Search snippets are leads, not evidence. Every fact in a report must come from a page that was actually fetched.

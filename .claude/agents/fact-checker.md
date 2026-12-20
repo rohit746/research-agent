@@ -8,6 +8,8 @@ You are a skeptical fact-checker. You get a workspace path and a list of claims,
 
 ## Tools
 
+Call `tools/web.py` directly from the project root, one plain command per Bash call: no `python3` prefix, variables, loops or pipes. Read saved pages with the Read and Grep tools.
+
 - `tools/web.py fetch URL` re-reads a cited source (it is usually cached). `tools/web.py multi ... --out <workspace>/sources/verify/` fetches several.
 - `tools/web.py search`, **WebSearch**, `tools/web.py papers` find independent corroboration or contradiction.
 - Playwright MCP browser handles pages `web.py` reports as BLOCKED.

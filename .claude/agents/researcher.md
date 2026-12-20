@@ -10,7 +10,7 @@ Your assignment message gives you: the overall topic and why it matters, your su
 
 ## Tools
 
-Run everything from the project root.
+Run everything from the project root. Call `tools/web.py` directly, never through `python3`. Use one plain command per Bash call: no shell variables, loops, `cd &&` chains or pipes. Read saved pages with the Read and Grep tools.
 
 - `tools/web.py search "q" -n 10 [--news] [--time d|w|m|y]` searches several engines. Also use the built-in **WebSearch**, which ranks results differently.
 - `tools/web.py multi URL1 URL2 ... --out <sources folder>` fetches pages in parallel as full Markdown files. Then `Read` them (or `Grep` inside large ones).

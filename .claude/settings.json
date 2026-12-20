@@ -7,6 +7,10 @@
     "allow": [
       "Bash(tools/web.py:*)",
       "Bash(./tools/web.py:*)",
+      "Glob",
+      "Grep",
+      "Bash(uv run tools/web.py:*)",
+      "Bash(python3 tools/web.py:*)",
       "Bash(mkdir:*)",
       "Bash(date:*)",
       "Bash(ls:*)",

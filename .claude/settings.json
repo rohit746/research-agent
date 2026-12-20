@@ -5,6 +5,7 @@
   ],
   "permissions": {
     "allow": [
+      "mcp__research",
       "Bash(tools/web.py:*)",
       "Bash(./tools/web.py:*)",
       "Glob",

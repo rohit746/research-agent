@@ -10,6 +10,8 @@ This project is a deep-research workstation. Every session here is about researc
 
 ## Tools (in order of preference)
 
+When the `research` MCP server is connected (it is in T3 Code), its tools are the same toolkit with no shell needed: `web_search`, `web_fetch`, `web_fetch_many`, `web_crawl`, `papers_search`, `discussions_search`, `research_workspace` and `research_library`. Use them and the CLI below interchangeably.
+
 1. **`tools/web.py`**, the main scraper. Run it from the project root. It returns the full clean text, where WebFetch only returns a summary.
    - `tools/web.py search "query" -n 10 [--news] [--time d|w|m|y]` searches several engines, no API key.
    - `tools/web.py fetch URL [--max-chars N] [--offset N] [--links] [--browser]` reads one page in full. It handles HTML, PDFs, arXiv, YouTube transcripts, Reddit and HN threads. It falls back automatically to a headless browser, then to the Wayback Machine.

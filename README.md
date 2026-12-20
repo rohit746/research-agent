@@ -17,6 +17,29 @@ claude          # start Claude Code in this folder, logged in with your Pro acco
 
 The first time, Claude Code asks you to trust the folder and approve the `playwright` MCP server.
 
+## Use it from every project (T3 Code, Claude Code, Codex)
+
+The toolkit is also an **MCP server**, [`tools/mcp_server.py`](tools/mcp_server.py), so any agent in any project gets the same full-text research tools:
+
+| tool | |
+|---|---|
+| `web_search` | multi-engine search with news and time filters; falls back to Bing in a headless browser when engines rate-limit |
+| `web_fetch` / `web_fetch_many` | read pages in full (HTML, PDF, arXiv, YouTube, Reddit, HN, JS apps, Wayback fallback) |
+| `web_crawl` | crawl a docs site or section |
+| `papers_search` / `discussions_search` | OpenAlex + arXiv / Hacker News + Reddit |
+| `research_workspace` / `research_library` | create or reuse a run folder, and list past reports, in the central library `research/` |
+
+Register it with any MCP client as a stdio server:
+
+```
+command: uv
+args:    run --quiet --script /path/to/research-agent/tools/mcp_server.py
+```
+
+In T3 Code it is registered environment-wide as `research`, so every thread in every project has it, Claude or Codex.
+
+`./setup.sh --global` symlinks the `/research` skill into `~/.claude/skills` and `~/.codex/skills`, and the `researcher` and `fact-checker` agents into `~/.claude/agents`. You can then type `/research <topic>` in any project. Agents without subagent support work through the sub-questions one at a time. Every report lands in this repo's `research/` folder, wherever it was started.
+
 ## Use
 
 ```
@@ -47,6 +70,7 @@ CLAUDE.md                         research standards every session follows
 .claude/settings.json             pre-approved permissions for the research tools
 .mcp.json                         Playwright browser for clicking, scrolling and logins
 tools/web.py                      the scraping toolkit (below)
+tools/mcp_server.py               the same toolkit as an MCP server for any agent
 ```
 
 ### `tools/web.py`

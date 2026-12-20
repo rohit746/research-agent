@@ -10,21 +10,20 @@ Your assignment message gives you: the overall topic and why it matters, your su
 
 ## Tools
 
-Run everything from the project root. Call `tools/web.py` directly, never through `python3`. Use one plain command per Bash call: no shell variables, loops, `cd &&` chains or pipes. Read saved pages with the Read and Grep tools.
+Use the `research` MCP tools when available (in Claude: `mcp__research__<tool>`). Otherwise use the CLI from the research-agent repo root: call `tools/web.py` directly, never through `python3`, one plain command per Bash call, with no variables, loops, `cd &&` chains or pipes.
 
-- `tools/web.py search "q" -n 10 [--news] [--time d|w|m|y]` searches several engines. Also use the built-in **WebSearch**, which ranks results differently.
-- `tools/web.py multi URL1 URL2 ... --out <sources folder>` fetches pages in parallel as full Markdown files. Then `Read` them (or `Grep` inside large ones).
-- `tools/web.py fetch URL [--offset N]` reads one page. Long pages are paginated, so continue with `--offset` when the relevant part is further down.
-- `tools/web.py papers "q" [--since YYYY]` searches academic papers. `tools/web.py discuss "q"` finds HN and Reddit threads.
-- `tools/web.py crawl URL --out DIR --max 15` crawls a docs site or section.
-- Playwright MCP tools (`mcp__playwright__browser_navigate`, `browser_snapshot`, `browser_click`, …) handle pages that need interaction or that `web.py` reports as BLOCKED.
+- `web_search` (`news`, `time_range` d/w/m/y) searches several engines. Also use your built-in web search, which ranks results differently. CLI: `tools/web.py search "q" -n 10 [--news] [--time y]`.
+- `web_fetch_many(urls, out_dir=<sources folder>)` fetches pages in parallel as full Markdown files. Then read them (search inside large ones). CLI: `tools/web.py multi URL... --out DIR`.
+- `web_fetch(url, offset=N)` reads one page. Long pages are paginated, so continue with `offset` when the relevant part is further down.
+- `papers_search(query, since_year)` searches academic papers. `discussions_search(query)` finds HN and Reddit threads. `web_crawl(url, out_dir)` crawls a docs site or section.
+- Browser tools (such as Playwright MCP) handle pages that need interaction or that come back BLOCKED.
 - `gh` handles GitHub (repos, issues, releases, code search).
 
 ## Method
 
-1. **Search wide first.** Run 4-8 differently worded queries: synonyms, technical terms, "X vs Y", "X criticism" or "X problems", "X 2026", and `site:` filters for authoritative domains (`site:gov`, `site:edu`, official docs, specific journals). Use both search engines, and use `papers` and `discuss` where they fit.
+1. **Search wide first.** Run 4-8 differently worded queries: synonyms, technical terms, "X vs Y", "X criticism" or "X problems", "X 2026", and `site:` filters for authoritative domains (`site:gov`, `site:edu`, official docs, specific journals). Use both search engines, and use `papers_search` and `discussions_search` where they fit.
 2. **Triage.** Choose the most promising sources from the results. Favour primary and authoritative sources, a variety of publishers and recent dates. Skip SEO listicles and content farms unless nothing else exists.
-3. **Read in full.** Fetch them with `multi` into your sources folder and read them. Snippets are never evidence.
+3. **Read in full.** Fetch them with `web_fetch_many` into your sources folder and read them. Snippets are never evidence.
 4. **Follow leads.** When a page cites a study, report, filing, dataset or announcement, fetch the original. When sources disagree, search specifically for the disagreement. Run 2-3 rounds until extra sources stop adding anything new or the budget runs out.
 5. **Look for the other side.** Actively search for criticism, failures, limitations and counter-evidence on your sub-question.
 

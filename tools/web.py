@@ -33,6 +33,7 @@ import json
 import os
 import re
 import sys
+import threading
 import time
 import warnings
 import urllib.parse as up
@@ -488,17 +489,134 @@ def render(page: Page, max_chars: int, offset: int = 0, show_links: bool = False
 
 
 # ---------------------------------------------------------------- commands
+#
+# Commands write through say() so the MCP server (tools/mcp_server.py) can capture
+# each call's output per thread while the CLI keeps printing to stdout.
+
+_tls = threading.local()
 
 
-SEARCH_BACKENDS = ["bing", "duckduckgo", "yahoo", "mojeek", "brave", "google"]
+def say(*parts, end: str = "\n") -> None:
+    text = " ".join(str(p) for p in parts) + end
+    buf = getattr(_tls, "buf", None)
+    if buf is not None:
+        buf.append(text)
+    else:
+        sys.stdout.write(text)
+
+
+def run_captured(fn, **kwargs) -> str:
+    """Run a cmd_* function with argparse-style kwargs and return its output as a string."""
+    _tls.buf = []
+    try:
+        fn(argparse.Namespace(**kwargs))
+        return "".join(_tls.buf)
+    finally:
+        _tls.buf = None
+
+
+SEARCH_BACKENDS = ["yahoo", "duckduckgo", "startpage", "mojeek", "brave"]
+
+
+def ddg_html_search(query: str, n: int, timelimit: str | None = None) -> list[dict]:
+    """DuckDuckGo's no-JS HTML endpoint, fetched with a real Chrome TLS fingerprint. The most dependable free engine."""
+    params = {"q": query, "kl": "us-en"}
+    if timelimit:
+        params["df"] = timelimit
+    out, page = [], 0
+    while len(out) < n and page < 3:
+        r = http_get("https://html.duckduckgo.com/html/?" + up.urlencode(params), timeout=20)
+        if r.status_code != 200 or "anomaly" in r.text[:20000].lower():
+            log("duckduckgo-html: rate-limited (bot challenge)")
+            break
+        blocks = re.split(r'<div class="result results_links', r.text)[1:]
+        if not blocks:
+            break
+        for blk in blocks:
+            m = re.search(r'class="result__a"[^>]*href="([^"]+)"[^>]*>(.*?)</a>', blk, re.S)
+            if not m or "ad_domain" in blk[:300]:
+                continue
+            href = html_lib.unescape(m.group(1))
+            if "uddg=" in href:
+                href = up.unquote(up.parse_qs(up.urlparse(href).query).get("uddg", [""])[0])
+            if "duckduckgo.com/y.js" in href:  # sponsored
+                continue
+            sn = re.search(r'class="result__snippet"[^>]*>(.*?)</a>', blk, re.S)
+            clean = lambda t: html_lib.unescape(re.sub(r"<[^>]+>", "", t)).strip()
+            out.append({"title": clean(m.group(2)), "href": href, "body": clean(sn.group(1)) if sn else ""})
+        nxt = re.search(r'<input type="hidden" name="s" value="(\d+)"', r.text)
+        if not nxt:
+            break
+        params["s"], page = nxt.group(1), page + 1
+    return out
+
+
+def _bing_target(href: str) -> str:
+    """Bing wraps results in /ck/a?...&u=a1<base64url(target)>; unwrap to the real URL."""
+    import base64
+
+    if "bing.com/ck/a" not in href:
+        return href
+    u = up.parse_qs(up.urlparse(href).query).get("u", [""])[0]
+    if u.startswith("a1"):
+        b64 = u[2:] + "=" * (-len(u[2:]) % 4)
+        try:
+            return base64.urlsafe_b64decode(b64).decode("utf-8", "ignore")
+        except Exception:
+            pass
+    return href
+
+
+def browser_bing_search(query: str, n: int, timelimit: str | None = None) -> list[dict]:
+    """Bing results page rendered in headless Chromium: slower, but rarely rate-limited."""
+    from playwright.sync_api import sync_playwright
+
+    params = {"q": query, "setlang": "en-US", "cc": "US", "count": min(max(n, 10), 30)}
+    if timelimit in ("d", "w", "m"):
+        params["filters"] = f'ex1:"ez{"dwm".index(timelimit) + 1}"'
+    with sync_playwright() as pw:
+        b = pw.chromium.launch(headless=True, channel="chromium", args=["--disable-blink-features=AutomationControlled"])
+        try:
+            p = b.new_context(user_agent=UA, locale="en-US").new_page()
+            p.goto("https://www.bing.com/search?" + up.urlencode(params), wait_until="domcontentloaded", timeout=30000)
+            p.wait_for_timeout(800)
+            rows = p.eval_on_selector_all("li.b_algo", """els => els.map(e => {
+                const a = e.querySelector('h2 a'); const s = e.querySelector('.b_caption p, p');
+                return {title: a ? a.innerText : '', href: a ? a.href : '', body: s ? s.innerText : ''}; })""")
+        finally:
+            b.close()
+    return [dict(r, href=_bing_target(r["href"])) for r in rows if r.get("href")]
 
 
 def run_search(query: str, n: int, news: bool = False, timelimit: str | None = None, backend: str = "auto") -> list[dict]:
-    """Query several engines until we have n results with real absolute URLs (some return opaque redirects)."""
+    """DuckDuckGo HTML first, then other engines (via ddgs) until we have n results with real absolute URLs."""
     from ddgs import DDGS
 
     backends = SEARCH_BACKENDS if backend == "auto" else backend.split(",")
     seen, out = set(), []
+    if not news and backend == "auto":
+        try:
+            for r in ddg_html_search(query, n, timelimit):
+                key = r["href"].split("#")[0].rstrip("/")
+                if r["href"].startswith("http") and key not in seen:
+                    seen.add(key)
+                    r["_url"], r["_engine"] = r["href"], "duckduckgo-html"
+                    out.append(r)
+        except Exception as e:
+            log(f"duckduckgo-html failed: {type(e).__name__}")
+        if len(out) < max(3, n // 2):  # DuckDuckGo rate-limited or thin: render Bing in the browser
+            try:
+                log("search: falling back to Bing in headless browser")
+                for r in browser_bing_search(query, n, timelimit):
+                    key = r["href"].split("#")[0].rstrip("/")
+                    if r["href"].startswith("http") and "bing.com" not in r["href"] and key not in seen:
+                        seen.add(key)
+                        r["_url"], r["_engine"] = r["href"], "bing-browser"
+                        out.append(r)
+            except Exception as e:
+                log(f"bing-browser failed: {type(e).__name__}: {str(e)[:120]}")
+        if len(out) >= n:
+            return out[:n]
     with DDGS() as d:
         for be in backends:
             try:
@@ -522,30 +640,31 @@ def run_search(query: str, n: int, news: bool = False, timelimit: str | None = N
 def cmd_search(a):
     res = run_search(a.query, a.n, a.news, a.time, a.backend)
     if not res:
-        print("No results. Try different wording, or the built-in WebSearch tool.")
+        say("No results: every search engine returned nothing or is rate-limiting right now. Try different "
+            "wording, wait a minute, or use your built-in web search tool.")
         return
     for i, r in enumerate(res, 1):
         date = f" ({r['date'][:10]})" if r.get("date") else ""
         src = f" — {r['source']}" if r.get("source") else ""
-        print(f"{i}. {r.get('title', '').strip()}{date}{src}\n   {r['_url']}\n   {(r.get('body') or '').strip()[:300]}\n")
+        say(f"{i}. {r.get('title', '').strip()}{date}{src}\n   {r['_url']}\n   {(r.get('body') or '').strip()[:300]}\n")
 
 
 def cmd_fetch(a):
     page = fetch(a.url, force_browser=a.browser, use_cache=not a.no_cache)
-    print(render(page, a.max_chars, a.offset, a.links))
+    say(render(page, a.max_chars, a.offset, a.links))
 
 
 def save_pages(pages: list[Page], out: Path, preview: int) -> None:
     out.mkdir(parents=True, exist_ok=True)
-    print(f"Saved to {out}/\n")
+    say(f"Saved to {out}/\n")
     for i, p in enumerate(pages, 1):
         if p.error and not p.text:
-            print(f"{i}. FAILED {p.url} — {p.error}")
+            say(f"{i}. FAILED {p.url} — {p.error}")
             continue
         name = f"{slugify(up.urlparse(p.final_url or p.url).netloc.removeprefix('www.'), 30)}--{slugify(p.title or p.url, 50)}.md"
         (out / name).write_text(render(p, 0))
         snippet = re.sub(r"\s+", " ", p.text[:preview]).strip()
-        print(f"{i}. {p.title or '(untitled)'}\n   {p.url}\n   file: {out / name} · {len(p.text):,} chars · {p.method}\n   {snippet}\n")
+        say(f"{i}. {p.title or '(untitled)'}\n   {p.url}\n   file: {out / name} · {len(p.text):,} chars · {p.method}\n   {snippet}\n")
 
 
 def cmd_multi(a):
@@ -609,7 +728,7 @@ def cmd_crawl(a):
         b.close()
     save_pages(pages, Path(a.out), a.preview)
     if queue:
-        print(f"(stopped at --max {a.max}; {len(queue)} more links queued)")
+        say(f"(stopped at --max {a.max}; {len(queue)} more links queued)")
 
 
 def cmd_papers(a):
@@ -629,50 +748,50 @@ def cmd_papers(a):
                         + (f"\n  open access: {w['open_access']['oa_url']}" if (w.get('open_access') or {}).get('oa_url') else ""))
     except Exception as e:
         rows.append(f"(OpenAlex failed: {e})")
-    print(f"## OpenAlex (peer-reviewed + preprints, sorted by relevance)\n" + "\n".join(rows))
+    say(f"## OpenAlex (peer-reviewed + preprints, sorted by relevance)\n" + "\n".join(rows))
 
     try:
         terms = " AND ".join(f"all:{t}" for t in re.findall(r"[\w\-]+", a.query))
         q = up.urlencode({"search_query": terms, "max_results": a.n, "sortBy": "relevance"})
         r = http_get(f"https://export.arxiv.org/api/query?{q}")
         ns = {"a": "http://www.w3.org/2005/Atom"}
-        print("\n## arXiv (preprints)")
+        say("\n## arXiv (preprints)")
         for e in ET.fromstring(r.content).findall("a:entry", ns):
             year = e.findtext("a:published", "", ns)[:10]
             if a.since and year[:4] < str(a.since):
                 continue
             title = re.sub(r"\s+", " ", e.findtext("a:title", "", ns))
             summ = re.sub(r"\s+", " ", e.findtext("a:summary", "", ns))[:280]
-            print(f"- **{title}** ({year})\n  {e.findtext('a:id', '', ns)}\n  {summ}…")
+            say(f"- **{title}** ({year})\n  {e.findtext('a:id', '', ns)}\n  {summ}…")
     except Exception as e:
-        print(f"(arXiv failed: {e})")
+        say(f"(arXiv failed: {e})")
 
 
 def cmd_discuss(a):
-    print("## Hacker News")
+    say("## Hacker News")
     try:
         r = http_get("https://hn.algolia.com/api/v1/search?" + up.urlencode({"query": a.query, "tags": "story", "hitsPerPage": a.n}))
         for h in r.json().get("hits", []):
-            print(f"- **{h.get('title')}** ({h.get('created_at', '')[:10]}) · {h.get('points')} pts · {h.get('num_comments')} comments\n"
+            say(f"- **{h.get('title')}** ({h.get('created_at', '')[:10]}) · {h.get('points')} pts · {h.get('num_comments')} comments\n"
                   f"  thread: https://news.ycombinator.com/item?id={h.get('objectID')}" + (f"\n  link: {h['url']}" if h.get("url") else ""))
     except Exception as e:
-        print(f"(HN search failed: {e})")
-    print("\n## Reddit")
+        say(f"(HN search failed: {e})")
+    say("\n## Reddit")
     try:
         r = http_get("https://www.reddit.com/search.json?" + up.urlencode({"q": a.query, "limit": a.n, "sort": "relevance", "t": "all"}))
         kids = r.json()["data"]["children"]
         for c in kids:
             d = c["data"]
-            print(f"- **{d.get('title')}** (r/{d.get('subreddit')}) · {d.get('score')} pts · {d.get('num_comments')} comments\n"
+            say(f"- **{d.get('title')}** (r/{d.get('subreddit')}) · {d.get('score')} pts · {d.get('num_comments')} comments\n"
                   f"  https://www.reddit.com{d.get('permalink')}")
     except Exception:
         # Reddit often blocks anonymous API search; fall back to web search scoped to reddit
         try:
             for x in run_search(f"{a.query} site:reddit.com", a.n):
-                print(f"- **{x.get('title')}**\n  {x['_url']}")
+                say(f"- **{x.get('title')}**\n  {x['_url']}")
         except Exception as e:
-            print(f"(Reddit search failed: {e})")
-    print("\nRead a thread in full with: web.py fetch <thread url>")
+            say(f"(Reddit search failed: {e})")
+    say("\nRead a thread in full with: web.py fetch <thread url>")
 
 
 def main():

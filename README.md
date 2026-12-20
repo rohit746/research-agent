@@ -1,0 +1,86 @@
+# Research agent
+
+A deep-research setup for Claude Code. It runs on a Claude Pro subscription, so no API key is needed. Give it any topic and it:
+
+1. scopes the question and maps the territory,
+2. splits it into sub-questions and runs **parallel researcher agents** that search several engines, read sources **in full** (HTML, PDFs, papers, YouTube transcripts, Reddit and HN threads, JavaScript-heavy sites) and follow citations back to primary sources,
+3. looks for gaps and contradictions and runs a second targeted wave,
+4. has a **fact-checker agent** re-verify every load-bearing claim,
+5. writes a cited report with confidence levels, disagreements and open questions.
+
+## Setup
+
+```bash
+./setup.sh      # installs Python deps (via uv) and the headless browsers; safe to re-run
+claude          # start Claude Code in this folder, logged in with your Pro account
+```
+
+The first time, Claude Code asks you to trust the folder and approve the `playwright` MCP server.
+
+## Use
+
+```
+/research is nuclear fusion going to be commercially viable by 2040?
+/research best mechanical keyboard for programming under $150 --depth quick
+/research the history and current state of CRISPR gene therapy --depth deep
+/scrape https://news.ycombinator.com/jobs  company, role, location, link  as csv
+```
+
+Then keep talking: "dig deeper into the cost section", "compare with X" or "turn this into a one-page brief". Follow-ups reuse the same workspace.
+
+| depth | what happens | use for |
+|---|---|---|
+| `quick` | one agent, about 6-10 sources, spot-checked | factual questions, quick comparisons |
+| `standard` (default) | 3-5 parallel researchers, fact-check pass | most topics |
+| `deep` | 5-8 researchers, second wave, 15-25 claims verified | decisions that matter, complex fields |
+
+Output goes to `research/<date>-<topic>/report.md`, with the plan, each researcher's notes, the verification table and the raw sources next to it.
+
+## What's in here
+
+```
+CLAUDE.md                         research standards every session follows
+.claude/skills/research/          /research workflow + per-domain source playbooks
+.claude/skills/scrape/            /scrape structured-data extraction
+.claude/agents/researcher.md      parallel sub-question investigator (Sonnet)
+.claude/agents/fact-checker.md    claim verifier (Sonnet)
+.claude/settings.json             pre-approved permissions for the research tools
+.mcp.json                         Playwright browser for clicking, scrolling and logins
+tools/web.py                      the scraping toolkit (below)
+```
+
+### `tools/web.py`
+
+A self-contained script (`uv` installs its dependencies on first run). You can use it directly too:
+
+```bash
+tools/web.py search "query" -n 10 [--news] [--time d|w|m|y]   # several engines, no API key
+tools/web.py fetch URL [--offset N] [--links] [--browser]      # one page as full clean Markdown
+tools/web.py multi URL1 URL2 ... --out DIR                     # parallel fetch → one .md per page
+tools/web.py crawl URL --out DIR --max 25 --depth 2            # crawl a docs site or section
+tools/web.py papers "query" --since 2023                       # OpenAlex + arXiv, with citation counts
+tools/web.py discuss "query"                                   # Hacker News + Reddit threads
+```
+
+How `fetch` gets content:
+
+1. Site-specific handlers for YouTube (transcript), Reddit (post and comment tree via JSON), HN (full comment tree), arXiv (abstract page → PDF) and GitHub blob pages (→ raw file).
+2. HTTP with a real Chrome TLS fingerprint (`curl_cffi`), which gets past most basic bot filters. PDFs are extracted with PyMuPDF and HTML with trafilatura, keeping tables.
+3. If the result looks like a JavaScript app shell or a block page, it renders the page in headless Chromium with scrolling to trigger lazy loading.
+4. If the page is still blocked, it uses the latest Internet Archive snapshot, labelled with its date.
+5. Otherwise it reports `BLOCKED`, and the agent switches to the interactive Playwright browser.
+
+Pages are cached in `.cache/web` for 3 days.
+
+## Limits
+
+- **Pro usage limits.** Deep runs with many parallel agents use a lot of your allowance. Researchers run on Sonnet to stretch it. If you have Max, change `model: sonnet` to `model: opus` in `.claude/agents/*.md` for even better results.
+- **Hard bot walls.** Cloudflare "Just a moment" pages (npm, some news sites) block every headless scraper. The agent falls back to archives, alternative sources or the visible Playwright browser.
+- **Paywalls and logins.** The Playwright browser keeps a persistent profile in `.cache/browser-profile`. Ask Claude to open a site, log in yourself once in the window, and later sessions reuse it.
+- **Third-party services.** The fallback sends page URLs (never your data) to the Internet Archive, and searches go to public search engines.
+
+## Optional upgrades
+
+These need API keys, which most offer on a free tier. Add them to `.mcp.json` if you want more:
+- **Exa**, **Tavily** or **Brave Search** MCP for higher-quality search APIs.
+- **Firecrawl** MCP for managed scraping of hard-to-scrape sites.

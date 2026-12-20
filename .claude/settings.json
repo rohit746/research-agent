@@ -1,0 +1,35 @@
+{
+  "model": "opus",
+  "enabledMcpjsonServers": [
+    "playwright"
+  ],
+  "permissions": {
+    "allow": [
+      "Bash(tools/web.py:*)",
+      "Bash(./tools/web.py:*)",
+      "Bash(mkdir:*)",
+      "Bash(date:*)",
+      "Bash(ls:*)",
+      "Bash(wc:*)",
+      "Bash(head:*)",
+      "Bash(pdftotext:*)",
+      "Bash(yt-dlp:*)",
+      "Bash(gh repo view:*)",
+      "Bash(gh release list:*)",
+      "Bash(gh release view:*)",
+      "Bash(gh issue list:*)",
+      "Bash(gh issue view:*)",
+      "Bash(gh search:*)",
+      "Bash(gh api:*)",
+      "WebSearch",
+      "WebFetch",
+      "mcp__playwright",
+      "Read(/research/**)",
+      "Edit(/research/**)",
+      "Write(/research/**)",
+      "Read(/scrapes/**)",
+      "Edit(/scrapes/**)",
+      "Write(/scrapes/**)"
+    ]
+  }
+}

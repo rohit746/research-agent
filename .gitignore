@@ -1,0 +1,7 @@
+.cache/
+.playwright-mcp/
+research/*/sources/
+scrapes/*/pages/
+.claude/settings.local.json
+__pycache__/
+.DS_Store

@@ -87,7 +87,7 @@ async def web_fetch(url: str, question: str | None = None, max_chars: int = 4000
                     browser: bool = False, links: bool = False) -> str:
     """Read one URL in full as clean Markdown.
 
-    Handles HTML articles and docs, PDFs, arXiv papers, YouTube (transcript), Reddit and Hacker News
+    Handles HTML articles and docs, PDFs, arXiv papers, PubMed and PMC (official API), YouTube (transcript), Reddit and Hacker News
     threads (full comment trees) and GitHub files. It renders JavaScript-heavy pages in headless Chromium
     automatically and falls back to the latest Wayback Machine snapshot when a site blocks bots.
     Results are cached for 3 days.
@@ -148,7 +148,7 @@ async def web_crawl(url: str, out_dir: str | None = None, max_pages: int = 25, d
 @mcp.tool()
 async def papers_search(query: str, n: int = 10, since_year: int | None = None) -> str:
     """Search academic literature: OpenAlex (peer-reviewed and preprints, with citation counts and
-    open-access PDF links) and arXiv. Read a paper in full with web_fetch on its DOI, PDF or arXiv URL.
+    open-access PDF links) and arXiv. Retracted papers are marked [RETRACTED]. Read a paper in full with web_fetch on its DOI, PDF or arXiv URL.
 
     Args:
         query: Topic or title words.

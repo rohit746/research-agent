@@ -68,6 +68,7 @@ BLOCK_MARKERS = (
     "enable javascript and cookies",
     "cookies must be enabled",
     "enable cookies",
+    "preparing to download",
 )
 
 
@@ -122,7 +123,8 @@ def cache_get(key: str) -> Page | None:
             data = json.loads(p.read_text())
             data.setdefault("fetched_at", "")  # legacy entries have no retrieval timestamp
             page = Page(**data)
-            return page if page.readable else None
+            # Block markers grow over time: an entry saved before a marker existed may be a wall.
+            return page if page.readable and not looks_blocked(page.text) and not needs_browser(page) else None
         except Exception:
             return None
     return None
@@ -301,6 +303,32 @@ def fetch_hn(url: str) -> Page | None:
                 site="Hacker News", method="hn-algolia", status=200, text="\n".join(out))
 
 
+def fetch_ncbi(url: str) -> Page | None:
+    """PMC full text or a PubMed abstract from NCBI's API. None (the normal route) if it has no text for us."""
+    import ncbi
+
+    if not (rec := ncbi.record_id(url)):
+        return None
+    db, uid = rec
+    try:
+        for _ in range(4):
+            rate_slot("ncbi", 0.5)  # NCBI allows 3 requests a second without a key, counted on arrival
+            r = http_get(ncbi.EFETCH + "?" + up.urlencode({"db": db, "id": uid, "retmode": "xml"}))
+            if r.status_code != 429:
+                break
+            time.sleep(2)
+        if r.status_code != 200:
+            log(f"NCBI API returned HTTP {r.status_code}, using the web page")
+        data = (ncbi.parse_pmc if db == "pmc" else ncbi.parse_pubmed)(r.content) if r.status_code == 200 else None
+    except Exception as e:
+        log(f"NCBI API failed, using the web page: {type(e).__name__}: {str(e)[:120]}")
+        return None
+    if not data or not data["text"]:
+        return None
+    return Page(url=url, final_url=url, status=200,
+                method="ncbi-api (full text)" if db == "pmc" else "ncbi-api (abstract only)", **data)
+
+
 def rewrite_url(url: str) -> str:
     # arXiv abstract pages are thin; the PDF has the content. Prefer the HTML render when present.
     m = re.match(r"https?://arxiv\.org/(?:abs|pdf)/([\w.\-/]+?)(?:\.pdf)?$", url)
@@ -339,7 +367,8 @@ def fetch_http(url: str) -> Page:
             meta["date"] = f"{d[:4]}-{d[4:6]}-{d[6:]}"
     elif "html" in ctype or "xml" in ctype or not ctype:
         page.text, meta, page.links = extract_html(r.text, page.final_url)
-        page.js_app = looks_js_app(r.text)
+        # Almost no text plus any script is a shell too: the scripts write the content.
+        page.js_app = looks_js_app(r.text) or len(page.text) < 200 and "<script" in r.text.lower()
     elif ctype.startswith("text/") or "json" in ctype:
         page.text, meta = r.text, {}
     else:
@@ -459,7 +488,18 @@ def fetch_special(url: str) -> Page | None:
         return fetch_reddit(url)
     if "news.ycombinator.com/item" in url:
         return fetch_hn(url)
-    return None
+    return fetch_ncbi(url)
+
+
+def render_fallback(page: Page, browser: Browser) -> Page:
+    """The live page in a real browser, then the Internet Archive, then an explicit BLOCKED."""
+    bp = browser.fetch(rewrite_url(page.url))
+    if bp.readable and (not needs_browser(bp) or len(bp.text) > len(page.text)):
+        bp.url = page.url
+        page = bp
+    if needs_browser(page):
+        page = try_wayback(page.url) or mark_blocked(page)
+    return page
 
 
 def fetch(url: str, force_browser: bool = False, browser: Browser | None = None, use_cache: bool = True,
@@ -473,25 +513,32 @@ def fetch(url: str, force_browser: bool = False, browser: Browser | None = None,
         return hit
     page = None if force_browser else fetch_special(url)
     if page is None:
-        target = rewrite_url(url)
-        page = Page(url=url, error="skipped") if force_browser else fetch_http(target)
+        page = Page(url=url, error="skipped") if force_browser else fetch_http(rewrite_url(url))
         page.url = url
-        if defer_browser and needs_browser(page):
-            return page  # multi renders these sequentially before trying the archive
-        if force_browser or needs_browser(page):
-            own = browser is None
-            b = browser or Browser()
-            bp = b.fetch(target)
-            if own:
-                b.close()
-            if bp.readable and (not needs_browser(bp) or len(bp.text) > len(page.text)):
-                bp.url = url
-                page = bp
         if needs_browser(page):
-            page = try_wayback(url) or mark_blocked(page)
+            if defer_browser:
+                return page  # fetch_all renders these one at a time in a shared browser
+            b = browser or Browser()
+            page = render_fallback(page, b)
+            if browser is None:
+                b.close()
     if not needs_browser(page) or force_browser:
         cache_put(key, page)
     return page
+
+
+def fetch_all(urls: list[str], browser: Browser, use_cache: bool = True) -> list[Page]:
+    """Fetch in parallel over HTTP, then render the pages that need it one at a time: Playwright's sync
+    API is tied to one thread."""
+    with cf.ThreadPoolExecutor(max_workers=8) as ex:
+        pages = list(ex.map(lambda u: fetch(u, defer_browser=True, use_cache=use_cache), urls))
+    for i, p in enumerate(pages):
+        # A special handler's error (no transcript, for example) is final.
+        if needs_browser(p) and not p.method.startswith(("youtube", "reddit", "hn")):
+            pages[i] = render_fallback(p, browser)
+            if not needs_browser(pages[i]):
+                cache_put(p.url, pages[i])
+    return pages
 
 
 def render(page: Page, max_chars: int, offset: int = 0, show_links: bool = False) -> str:
@@ -618,6 +665,31 @@ SEARCH_TTL = 60 * 60 * 24  # 1 day: shared by every researcher, process and the 
 _searxng_ok: bool | None = None
 
 
+def url_filter(query: str):
+    """Predicate for usable results. Engines return hostless redirects (http:///go/v1/...) at times and
+    treat site: as a hint, so both are enforced here."""
+    include, exclude = [], []
+    for minus, site in re.findall(r"(?<!\S)\(?(-?)site:([^\s()\"']+)", query, re.I):
+        host, _, path = re.sub(r"^https?://", "", site.lower()).partition("/")
+        (exclude if minus else include).append((host.lstrip("*").strip("."), "/" + path if path else ""))
+
+    def within(u, rules):
+        host = (u.hostname or "").removeprefix("www.")
+        return any((host == h.removeprefix("www.") or host.endswith("." + h)) and u.path.lower().startswith(path)
+                   for h, path in rules)
+
+    def ok(url: str) -> bool:
+        try:
+            u = up.urlsplit(url)
+            if u.scheme not in ("http", "https") or not u.hostname:
+                return False
+        except ValueError:
+            return False
+        return (not include or within(u, include)) and not within(u, exclude)
+
+    return ok
+
+
 def rate_slot(name: str, min_interval: float) -> None:
     """Cross-process rate limiter. Reserves the next free time slot under a file lock, then sleeps
     until it, so parallel researchers space out their queries instead of tripping engine blocks."""
@@ -659,6 +731,7 @@ def searxng_search(query: str, n: int, news: bool = False, timelimit: str | None
     """Local SearXNG meta-search (Google, Bing, Yahoo, Mojeek… at once). It pauses engines that block it."""
     from curl_cffi import requests as creq
 
+    ok = url_filter(query)
     out, page = [], 1
     while len(out) < n and page <= 3:
         params = {"q": query, "format": "json", "language": "en", "pageno": page,
@@ -670,7 +743,7 @@ def searxng_search(query: str, n: int, news: bool = False, timelimit: str | None
         results = r.json().get("results", []) if r.status_code == 200 else []
         if not results:
             break
-        for x in results:
+        for x in filter(lambda x: ok(x.get("url") or ""), results):
             out.append({"title": x.get("title", ""), "href": x.get("url", ""), "body": x.get("content", ""),
                         "date": x.get("publishedDate") or "", "source": ", ".join(x.get("engines", [])[:3])})
         page += 1
@@ -684,7 +757,9 @@ def run_search(query: str, n: int, news: bool = False, timelimit: str | None = N
     path = SEARCH_CACHE / (hashlib.sha256(key.encode()).hexdigest()[:24] + ".json")
     if path.exists() and time.time() - path.stat().st_mtime < SEARCH_TTL:
         try:
-            return json.loads(path.read_text())
+            ok = url_filter(query)
+            if hits := [r for r in json.loads(path.read_text()) if ok(r["_url"])]:
+                return hits
         except Exception:
             pass
     res = _search_live(query, n, news, timelimit, backend)
@@ -700,38 +775,34 @@ def _search_live(query: str, n: int, news: bool = False, timelimit: str | None =
     from ddgs import DDGS
 
     backends = SEARCH_BACKENDS if backend == "auto" else backend.split(",")
-    seen, out = set(), []
+    seen, out, ok = set(), [], url_filter(query)
+
+    def add(rows, engine):
+        for r in rows or []:
+            url = r.get("href") or r.get("url") or ""
+            key = url.split("#")[0].rstrip("/")
+            if ok(url) and key not in seen:
+                seen.add(key)
+                r["_url"], r["_engine"] = url, engine
+                out.append(r)
+
     if backend in ("auto", "searxng") and searxng_available():
         try:
-            for r in searxng_search(query, n, news, timelimit):
-                k = r["href"].split("#")[0].rstrip("/")
-                if r["href"].startswith("http") and k not in seen:
-                    seen.add(k)
-                    r["_url"], r["_engine"] = r["href"], "searxng"
-                    out.append(r)
+            add(searxng_search(query, n, news, timelimit), "searxng")
         except Exception as e:
             log(f"searxng failed: {type(e).__name__}: {str(e)[:120]}")
         if len(out) >= n or backend == "searxng":
             return out[:n]
     if not news and backend == "auto":
         try:
-            for r in ddg_html_search(query, n, timelimit):
-                key = r["href"].split("#")[0].rstrip("/")
-                if r["href"].startswith("http") and key not in seen:
-                    seen.add(key)
-                    r["_url"], r["_engine"] = r["href"], "duckduckgo-html"
-                    out.append(r)
+            add(ddg_html_search(query, n, timelimit), "duckduckgo-html")
         except Exception as e:
             log(f"duckduckgo-html failed: {type(e).__name__}")
         if len(out) < max(3, n // 2):  # DuckDuckGo rate-limited or thin: render Bing in the browser
             try:
                 log("search: falling back to Bing in headless browser")
-                for r in browser_bing_search(query, n, timelimit):
-                    key = r["href"].split("#")[0].rstrip("/")
-                    if r["href"].startswith("http") and "bing.com" not in r["href"] and key not in seen:
-                        seen.add(key)
-                        r["_url"], r["_engine"] = r["href"], "bing-browser"
-                        out.append(r)
+                add([r for r in browser_bing_search(query, n, timelimit) if "bing.com" not in r["href"]],
+                    "bing-browser")
             except Exception as e:
                 log(f"bing-browser failed: {type(e).__name__}: {str(e)[:120]}")
         if len(out) >= n:
@@ -743,14 +814,7 @@ def _search_live(query: str, n: int, news: bool = False, timelimit: str | None =
                        else d.text(query, max_results=n, timelimit=timelimit, backend=be))
             except Exception:
                 continue
-            for r in res or []:
-                url = r.get("href") or r.get("url") or ""
-                key = url.split("#")[0].rstrip("/")
-                if not url.startswith("http") or key in seen:
-                    continue
-                seen.add(key)
-                r["_url"], r["_engine"] = url, be
-                out.append(r)
+            add(res, be)
             if len(out) >= n:
                 break
     return out[:n]
@@ -807,23 +871,9 @@ def save_pages(pages: list[Page], out: Path, preview: int) -> list[Path]:
 
 def cmd_multi(a):
     urls = list(dict.fromkeys(a.urls))
-    with cf.ThreadPoolExecutor(max_workers=8) as ex:
-        pages = list(ex.map(lambda u: fetch(u, defer_browser=True, use_cache=not a.no_cache), urls))
-    # second pass: pages that need JS rendering, one shared browser, sequential
-    b = None
-    for i, p in enumerate(pages):
-        if needs_browser(p) and not p.method.startswith(("youtube", "reddit", "hn")) and "cached" not in p.method:
-            b = b or Browser()
-            bp = b.fetch(rewrite_url(p.url))
-            if bp.readable and (not needs_browser(bp) or len(bp.text) > len(p.text)):
-                bp.url = p.url
-                pages[i] = bp
-            if needs_browser(pages[i]):
-                pages[i] = try_wayback(p.url) or mark_blocked(pages[i])
-            if not needs_browser(pages[i]):
-                cache_put(p.url, pages[i])
-    if b:
-        b.close()
+    b = Browser()  # starts only if a page needs it
+    pages = fetch_all(urls, b, use_cache=not a.no_cache)
+    b.close()
     saved = save_pages(pages, Path(a.out), a.preview)
     if getattr(a, "find", None) and saved:
         import evidence
@@ -832,31 +882,19 @@ def cmd_multi(a):
         say(evidence.find_passages(a.find, [str(p) for p in saved], getattr(a, "k", 8), max_per_source=2))
 
 
-class _NoBrowser(Browser):
-    """Used in the threaded pass: defer browser rendering to the sequential pass."""
-
-    def fetch(self, url):
-        return Page(url=url, error="deferred")
-
-    def close(self):
-        pass
-
-
 def cmd_crawl(a):
     start = a.url if re.match(r"https?://", a.url) else "https://" + a.url
     host = up.urlparse(start).netloc
     prefix = a.prefix or (start.rstrip("/") if start.endswith("/") else start.rsplit("/", 1)[0])
     start = start.split("#")[0].rstrip("/")
     seen, queue, pages = {start}, [(start, 0)], []
-    b = Browser() if a.browser else None
+    b = Browser()
     while queue and len(pages) < a.max:
         batch = queue[: min(8, a.max - len(pages))]
         queue = queue[len(batch):]
-        with cf.ThreadPoolExecutor(max_workers=8) as ex:
-            got = list(ex.map(lambda ud: (fetch(ud[0], browser=_NoBrowser()) if not b else None, ud[1]), batch))
-        if b:
-            got = [(fetch(u, force_browser=True, browser=b), d) for u, d in batch]
-        for p, depth in got:
+        urls = [u for u, _ in batch]
+        got = [fetch(u, force_browser=True, browser=b) for u in urls] if a.browser else fetch_all(urls, b)
+        for p, (_, depth) in zip(got, batch):
             pages.append(p)
             if depth >= a.depth:
                 continue
@@ -867,8 +905,7 @@ def cmd_crawl(a):
                         and (not a.match or a.match in link)):
                     seen.add(link)
                     queue.append((link, depth + 1))
-    if b:
-        b.close()
+    b.close()
     save_pages(pages, Path(a.out), a.preview)
     if queue:
         say(f"(stopped at --max {a.max}; {len(queue)} more links queued)")
@@ -877,15 +914,22 @@ def cmd_crawl(a):
 def cmd_papers(a):
     rows = []
     try:
-        params = {"search": a.query, "per-page": a.n, "sort": "relevance_score:desc",
-                  "select": "title,publication_year,cited_by_count,doi,primary_location,open_access,authorships,id"}
+        # By default OpenAlex silently leaves retracted works out. Ask for both, so that they show up flagged.
+        params = {"search": a.query, "per-page": a.n, "sort": "relevance_score:desc", "filter": "is_retracted:true|false",
+                  "select": "title,publication_year,is_retracted,cited_by_count,doi,primary_location,open_access,authorships,id"}
         if a.since:
-            params["filter"] = f"from_publication_date:{a.since}-01-01"
+            params["filter"] += f",from_publication_date:{a.since}-01-01"
+        if key := os.environ.get("OPENALEX_API_KEY"):
+            params["api_key"] = key
         r = http_get("https://api.openalex.org/works?" + up.urlencode(params))
+        if r.status_code != 200:
+            hint = "" if key else (" Searches without a key share a small daily quota for your IP address. "
+                                   "Set OPENALEX_API_KEY to raise it.") if r.status_code == 429 else ""
+            raise RuntimeError(f"HTTP {r.status_code}.{hint} This is not evidence that no papers exist")
         for w in r.json().get("results", []):
             loc = (w.get("primary_location") or {}).get("source") or {}
             authors = ", ".join(x["author"]["display_name"] for x in (w.get("authorships") or [])[:3])
-            rows.append(f"- **{w.get('title')}** ({w.get('publication_year')}) — {authors}\n"
+            rows.append(f"- {'[RETRACTED] ' if w.get('is_retracted') else ''}**{w.get('title')}** ({w.get('publication_year')}) — {authors}\n"
                         f"  {loc.get('display_name') or ''} · cited {w.get('cited_by_count')} · "
                         f"{w.get('doi') or w.get('id')}"
                         + (f"\n  open access: {w['open_access']['oa_url']}" if (w.get('open_access') or {}).get('oa_url') else ""))
@@ -894,15 +938,22 @@ def cmd_papers(a):
     say(f"## OpenAlex (peer-reviewed + preprints, sorted by relevance)\n" + "\n".join(rows))
 
     try:
-        terms = " AND ".join(f"all:{t}" for t in re.findall(r"[\w\-]+", a.query))
+        import evidence
+
+        # Every term must match, so question words ("what are the limits of ...") would exclude everything.
+        words = re.findall(r"[\w\-]+", a.query)
+        terms = " AND ".join(f"all:{t}" for t in [w for w in words if w.lower() not in evidence.STOP] or words)
+        if a.since:
+            terms += f" AND submittedDate:[{a.since}01010000 TO 299912312359]"
         q = up.urlencode({"search_query": terms, "max_results": a.n, "sortBy": "relevance"})
         r = http_get(f"https://export.arxiv.org/api/query?{q}")
         ns = {"a": "http://www.w3.org/2005/Atom"}
         say("\n## arXiv (preprints)")
-        for e in ET.fromstring(r.content).findall("a:entry", ns):
+        entries = ET.fromstring(r.content).findall("a:entry", ns)
+        if not entries:
+            say("(no preprint matches every term; try fewer or broader words)")
+        for e in entries:
             year = e.findtext("a:published", "", ns)[:10]
-            if a.since and year[:4] < str(a.since):
-                continue
             title = re.sub(r"\s+", " ", e.findtext("a:title", "", ns))
             summ = re.sub(r"\s+", " ", e.findtext("a:summary", "", ns))[:280]
             say(f"- **{title}** ({year})\n  {e.findtext('a:id', '', ns)}\n  {summ}…")

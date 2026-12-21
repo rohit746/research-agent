@@ -80,7 +80,7 @@ Spawn one **`researcher`** subagent per sub-question, **all at once** so they ru
 ```
 Topic: <overall research question> (purpose: <why the user wants it>)
 Your sub-question: <sub-question N>
-What a good answer covers: <specifics from plan.md>
+What a good answer covers: <3-6 specific aspects from plan.md, as a list; the researcher stops only when each is answered or recorded as a gap>
 Context from recon: <key terms, entities, known sources worth starting from, other sub-questions so you avoid overlap>
 Workspace: <ws>
 Write your notes to: <ws>/notes/NN-<slug>.md
@@ -107,6 +107,12 @@ List the claims the decision depends on, including quantities, comparisons, caus
 Use the reviewed wording. Recheck corrections before promoting a claim. Remove dropped claims from the summary, tables and implications too. For each conclusion ask whether it survives removing the strongest source or varying the weakest assumption. Report important reversals and the conditions that trigger them.
 
 ## Phase 5: Write the report
+
+Synthesis is where most report errors start: a claim loses its qualifier, a figure moves to the wrong source, or a calculation goes unlogged. Two rules apply to every sentence:
+- **Do not use information that is not backed by a citation in the notes or verification.md.** If you need a fact that is not there, research it first.
+- **Log every figure you compute.** Write *(derived)* beside it and add the inputs and formula under `## Corrections and calculations` in `verification.md`.
+
+Re-read the question, audience and sub-questions in `plan.md` before you write. Long runs drift away from the original question.
 
 Write `<ws>/report.md`. Assign global [1], [2], … tags in the report by URL. Keep local tags in notes unchanged. Write for an intelligent non-specialist: specific, concrete, no filler. Unless the style is `plain`, write all prose in STE80 (`writing-style.md`): short sentences with one idea each, active voice, one topic for each paragraph.
 
@@ -146,7 +152,7 @@ Rules for the report:
 
 Unless the style is `plain`, run `check_style(path=<ws>/report.md, level=<style>)` (CLI: `tools/web.py style <ws>/report.md --level <style>`). Rewrite each sentence it lists until it shows PASS. A rewrite must not change a fact, number, qualifier, quotation, tag or `<!-- C1 -->` marker. Never edit the words inside a verbatim quotation. If a sentence cannot be shorter without loss of meaning, keep it.
 
-Run `check_citations(path=<workspace>, strict=true)` on the **folder**. Read `citation-check.md`. This checks saved evidence, exact quote text, tags and review links. It cannot judge whether a claim follows. Independently compare the final wording, tables and summary with the review, including all qualifiers. Report the report-only exact count separately from verdicts and rerun after edits. If unresolved, label the output incomplete and explain the limitations. Never report a pass from a partial check.
+Run `check_citations(path=<workspace>, strict=true)` on the **folder**. Read `citation-check.md`. This checks saved evidence, exact quote text, tags and review links. It also flags each figure in report prose that no source cited on that line contains, and that `verification.md` does not record. Fix each flag: cite the source that states the figure, correct the figure, or label and log the calculation. It cannot judge whether a claim follows. Then review the draft against the evidence, not from memory: compare the final wording, tables and summary with the review rows and note quotes, including all qualifiers. Check that every sub-question in `plan.md` is answered or named as a gap. Critique without tools or files rarely improves accuracy, so do not add an unguided self-review pass. Report the report-only exact count separately from verdicts and rerun after edits. If unresolved, label the output incomplete and explain the limitations. Never report a pass from a partial check.
 
 ## Phase 6: Hand off
 

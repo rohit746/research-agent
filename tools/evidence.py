@@ -312,6 +312,106 @@ def _tags(text: str) -> list[str]:
     return [tag for group in TAGS_RE.finditer(text) for tag in TAG_RE.findall(group[1])]
 
 
+# Figures in report prose. Synthesis is where most report errors start: a number is
+# rounded wrongly, mixed up between sources, or computed and never logged, while the
+# original citation stays on the sentence. Quote checks cannot see this.
+_SEP = r"[,\u00a0\u202f ]"
+# Some journals print decimals with a middle dot (12·8).
+SOURCE_NUM_RE = re.compile(rf"(?<![\w.·])(\d{{1,3}}(?:{_SEP}\d{{3}})+|\d+)([.·]\d+)?(?:\s?([kK])\b)?")
+FIGURE_RE = re.compile(r"(?<![\w.])(\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?(\s?(?:%|×|x\b|percent\b|pp\b|points?\b|[kK]\b))?")
+FIGURE_REF_RE = re.compile(r"\b(?:notes?|findings?|lines?|tables?|figures?|fig\.|sections?|rows?|pages?|steps?|"
+                           r"phases?|waves?|rules?|chapters?|appendix|version|v)\s*\d+(?:\s*(?:[-–,]|and|to)\s*\d+)*",
+                           re.I)
+DERIVED_RE = re.compile(r"\b(?:derived|calculated|computed|my arithmetic|my calculation|recomputed)\b", re.I)
+SKIP_SECTIONS = ("methodology", "sources", "references")
+
+
+def _numbers(text: str) -> set[float]:
+    out = set()
+    for whole, frac, kilo in SOURCE_NUM_RE.findall(text):
+        try:
+            value = float(re.sub(_SEP, "", whole) + frac.replace("·", "."))
+        except ValueError:
+            continue
+        out.add(value)
+        if kilo:
+            out.add(value * 1000)
+    return out
+
+
+def _figures(prose: str) -> list[tuple[str, float, int]]:
+    """Return (text, value, decimals) for each figure worth checking in a piece of prose."""
+    prose = re.sub(r"<!--.*?-->", " ", prose)
+    prose = URL_RE.sub(" ", prose)
+    prose = TAGS_RE.sub(" ", prose)
+    prose = FIGURE_REF_RE.sub(" ", prose)
+    prose = re.sub(r"\b\d{4}-\d{2}(?:-\d{2})?\b", " ", prose)
+    prose = re.sub(r"^\s*(?:\d+[.)]|[-*])\s", " ", prose)
+    out = []
+    for m in FIGURE_RE.finditer(prose):
+        whole, frac, unit = m[1], m[2] or "", (m[3] or "").strip()
+        value = float(whole.replace(",", "") + frac)
+        if unit.lower() == "k":
+            value *= 1000
+        plain = not unit and not frac
+        if plain and (value < 10 or 1900 <= value <= 2100):
+            continue  # small counts and years are too ambiguous to check
+        if frac:
+            decimals = len(frac) - 1
+        else:
+            # 743,000 may round 743,284: trailing zeros mark the precision.
+            digits = whole.replace(",", "")
+            decimals = -min(len(digits) - len(digits.rstrip("0")), len(digits) - 1)
+        out.append((m[0].strip(), value, decimals))
+    return out
+
+
+def _figure_matches(value: float, decimals: int, numbers: set[float]) -> bool:
+    # A figure may round a more precise source value: 77% for 76.8, 6.4x for 6.42.
+    return any(abs(round(n, decimals) - value) < 1e-9 for n in numbers)
+
+
+def _figure_issues(body: str, sources: dict[str, str], lookup, recorded: set[float]) -> list[str]:
+    issues = []
+    section = ""
+    table_tags: list[str] = []
+    numbers: dict[str, set[float]] = {}
+
+    def nums(tag):
+        if tag not in numbers:
+            numbers[tag] = _numbers(lookup(sources[tag])[0])
+        return numbers[tag]
+
+    for n, line in enumerate(body.splitlines(), 1):
+        if re.match(r"^#{1,6}\s", line):
+            # The title and the metadata line under it are not checked.
+            section = line.lstrip("#").strip().lower() if line.startswith("##") else ""
+            continue
+        if not section or section.startswith(SKIP_SECTIONS):
+            continue
+        prose = QUOTE_RE.sub(" ", line)
+        tags = [t for t in _tags(prose) if t in sources]
+        if line.lstrip().startswith("|"):
+            # Data rows inherit citations from the table's header row.
+            if not table_tags and tags:
+                table_tags = tags
+            tags = tags or table_tags
+        else:
+            table_tags = []
+        have = set().union(*(nums(t) for t in tags)) if tags else set()
+        for sentence in re.split(r"(?<=[.!?])\s+(?=[A-Z\[(\"“*])", prose):
+            if DERIVED_RE.search(sentence):
+                continue
+            for text, value, decimals in _figures(sentence):
+                if _figure_matches(value, decimals, have) or _figure_matches(value, decimals, recorded):
+                    continue
+                where = f"the sources cited on this line ({', '.join(f'[{t}]' for t in dict.fromkeys(tags))})" \
+                    if tags else "any source, because the line has no citation"
+                issues.append(f"Line {n}: figure {text} is not in {where}. Cite the source that states it, "
+                              "or label the calculation (derived) and log it in verification.md")
+    return issues
+
+
 def check_file(md: Path, saved: dict[str, list[Path]], allow_fetch: bool, cache: dict,
                strict: bool = False) -> dict:
     text = md.read_text(errors="ignore")
@@ -383,6 +483,10 @@ def check_file(md: Path, saved: dict[str, list[Path]], allow_fetch: bool, cache:
                 pending.discard(finding)
         for n in sorted(pending):
             issues.append(f"Finding on line {n} needs its own quoted evidence")
+    if strict and md.name == "report.md":
+        verification = md.parent / "verification.md"
+        recorded = _numbers(verification.read_text(errors="ignore")) if verification.is_file() else set()
+        issues.extend(_figure_issues(body, sources, lookup, recorded))
     return dict(file=md, body=body, sources=sources, issues=issues, rows=rows)
 
 

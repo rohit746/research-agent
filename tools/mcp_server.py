@@ -202,7 +202,9 @@ async def check_citations(path: str, allow_fetch: bool = True, strict: bool = Fa
         allow_fetch: Fetch sources that are not saved or cached.
         strict: Require saved evidence for all cited tags, bypass cache and network. For a workspace
             with report.md, also check each Key findings line for <!-- C1 --> IDs linked to verification.md
-            rows (ID | claim | Verified/Limited/Disputed/Drop | origins | challenge | evidence URLs).
+            rows (ID | claim | Verified/Limited/Disputed/Drop | origins | challenge | evidence URLs),
+            and flag each figure in report prose that the sources cited on its line do not contain.
+            Label a calculation (derived) and log it in verification.md to pass.
     """
     import evidence
 

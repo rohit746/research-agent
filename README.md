@@ -176,7 +176,7 @@ tools/web.py style REPORT.md [--level strict]                     # ASD-STE100 s
 <details>
 <summary><b>How fetch gets past bot walls</b></summary>
 
-1. **Site handlers.** YouTube gives a transcript and Reddit gives the post with its comment tree. Hacker News gives the full thread. arXiv goes to the PDF, and GitHub blobs go to the raw file.
+1. **Site handlers.** YouTube gives a transcript and Reddit gives the post with its comment tree. Hacker News gives the full thread. arXiv goes to the PDF, and GitHub blobs go to the raw file. PubMed and PubMed Central come from the official NCBI API, with full text where the publisher permits it, plus retraction notices.
 2. **Real browser fingerprint.** HTTP requests use a Chrome TLS fingerprint (`curl_cffi`). PyMuPDF extracts PDFs, and trafilatura extracts HTML with its tables.
 3. **Headless Chromium.** A JavaScript shell or a block page gets a real render. The browser scrolls to load lazy content.
 4. **Internet Archive.** A page that is still blocked comes from the latest Wayback snapshot, labelled with its date.
@@ -195,6 +195,8 @@ Free search engines block heavy traffic, and parallel researchers make a lot of 
 2. DuckDuckGo's HTML endpoint.
 3. Bing, rendered in headless Chromium.
 4. Other engines, through `ddgs`.
+
+The toolkit removes dead links and enforces `site:` filters, because engines often ignore them.
 
 All researchers share one search cache for a day. A cross-process rate limiter spaces out the queries.
 
@@ -245,6 +247,7 @@ searxng/settings.yml               local meta-search configuration
 tools/
 ├── web.py                         search, fetch, crawl, papers, find, check, style
 ├── evidence.py                    passage ranking and citation audit
+├── ncbi.py                        PubMed and PubMed Central records as Markdown
 ├── style.py                       ASD-STE100 style check
 ├── mcp_server.py                  the toolkit as an MCP server
 ├── searxng.sh                     start or stop the local search engine
@@ -275,6 +278,8 @@ These services need API keys, and most have a free tier. Add them to `.mcp.json`
 
 - **Exa**, **Tavily** or **Brave Search** for search APIs of higher quality.
 - **Firecrawl**, a managed service that scrapes difficult sites.
+
+Paper search uses OpenAlex. Searches without a key share a small daily quota for your IP address, about 100 searches. For more, get a [free key](https://openalex.org/settings/api) and set `OPENALEX_API_KEY` in your environment.
 
 ## License
 

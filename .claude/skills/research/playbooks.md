@@ -11,6 +11,8 @@ Use these during reconnaissance and in researcher briefs. Every URL below can be
 ## Science, health, medicine
 - `tools/web.py papers "<query>" --since 2020`. Prefer systematic reviews and meta-analyses over single studies, and RCTs over observational studies.
 - PubMed search: `https://pubmed.ncbi.nlm.nih.gov/?term=<query>&filter=pubt.systematicreview`
+- PMC and PubMed article links return clean full text or the abstract, with any retraction or correction notice at the top. A PubMed page marked `abstract only` links to the PMC full text when there is one. Read that before you cite methods or results.
+- `[RETRACTED]` in `papers` results marks a retracted paper. Never use one as support.
 - Clinical guidelines (WHO, CDC, NIH, NICE), Cochrane reviews, ClinicalTrials.gov (`https://clinicaltrials.gov/search?term=<q>`).
 - Journal page blocked or paywalled (The Lancet, Elsevier, OUP often are)? Use **Europe PMC**, which returns abstracts and open full text for most papers:
   - search: `https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=DOI:<doi>&resultType=core&format=json` (or `query=<title words>`)

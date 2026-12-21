@@ -16,6 +16,7 @@ TOOLS = Path(__file__).resolve().parents[1] / "tools"
 sys.path.insert(0, str(TOOLS))
 import evidence
 import mcp_server
+import ncbi
 import web
 
 
@@ -226,7 +227,145 @@ class Workspace(unittest.TestCase):
             self.assertTrue(mcp.startswith((self.ws / "citation-check.md").read_text()))
 
 
+PMC_XML = """<pmc-articleset><article article-type="research-article"><front>
+<journal-meta><journal-title-group><journal-title>Test Journal</journal-title></journal-title-group></journal-meta>
+<article-meta><article-id pub-id-type="doi">10.1/x</article-id>
+<title-group><article-title>A <italic>trial</italic></article-title></title-group>
+<contrib-group><contrib contrib-type="author"><name><surname>Roe</surname><given-names>Ann</given-names></name></contrib></contrib-group>
+<pub-date pub-type="ppub"><year>2025</year></pub-date>
+<pub-date pub-type="epub"><day>3</day><month>9</month><year>2024</year></pub-date>
+<related-article related-article-type="retraction-forward" xmlns:x="u" x:href="10.1/r"/>
+<abstract><p>Short.</p></abstract></article-meta></front>
+<body><sec><title>Results</title><p>Weight fell in 2020<sup><xref ref-type="bibr">12</xref></sup> by 10<sup>6</sup> units.
+<table-wrap><label>Table 1</label><caption><p>Outcomes</p></caption><table>
+<tr><th rowspan="2">Arm</th><th colspan="2">Change</th></tr><tr><th>kg</th><th>%</th></tr>
+<tr><td rowspan="2">Drug</td><td>5</td><td>6</td></tr><tr><td>7</td><td>8</td></tr></table></table-wrap> After.</p></sec></body>
+<back><ref-list><ref><label>12</label><mixed-citation><name><surname>Poe</surname><given-names>E</given-names></name>. Old study.
+<pub-id pub-id-type="doi">10.1/old</pub-id></mixed-citation></ref></ref-list></back></article></pmc-articleset>"""
+PUBMED_XML = """<PubmedArticleSet><PubmedArticle><MedlineCitation><Article><Journal><JournalIssue><PubDate><Year>1998</Year>
+<Month>Feb</Month></PubDate></JournalIssue><Title>Lancet</Title></Journal><ArticleTitle>Old paper</ArticleTitle>
+<Abstract><AbstractText Label="METHODS">12 children.</AbstractText></Abstract></Article>
+<CommentsCorrectionsList><CommentsCorrections RefType="RetractionIn"><RefSource>Lancet. 2010</RefSource><PMID>20137807</PMID>
+</CommentsCorrections></CommentsCorrectionsList></MedlineCitation><PubmedData>
+<ArticleIdList><ArticleId IdType="pmc">PMC1</ArticleId></ArticleIdList>
+<ReferenceList><Reference><ArticleIdList><ArticleId IdType="pmc">PMC999</ArticleId></ArticleIdList></Reference></ReferenceList>
+</PubmedData></PubmedArticle></PubmedArticleSet>"""
+
+
+class Response:
+    def __init__(self, text, status=200):
+        self.content, self.text, self.status_code = text.encode(), text, status
+
+
+class Ncbi(unittest.TestCase):
+    def test_only_article_pages_use_the_api(self):
+        for url, want in [("https://pmc.ncbi.nlm.nih.gov/articles/PMC12/", ("pmc", "12")),
+                          ("https://pmc.ncbi.nlm.nih.gov/articles/PMC12/pdf/a-b.pdf", ("pmc", "12")),
+                          ("https://www.ncbi.nlm.nih.gov/pmc/articles/PMC12/?report=reader", ("pmc", "12")),
+                          ("https://europepmc.org/article/PMC/PMC12", ("pmc", "12")),
+                          ("https://pubmed.ncbi.nlm.nih.gov/34#abstract", ("pubmed", "34")),
+                          ("https://pubmed.ncbi.nlm.nih.gov/?term=34", None),
+                          ("https://pmc.ncbi.nlm.nih.gov/articles/PMC12.2/", None),
+                          ("https://pmc.ncbi.nlm.nih.gov/articles/PMC12/bin/supplement.docx", None),
+                          ("https://example.org/articles/PMC12/", None)]:
+            with self.subTest(url=url):
+                self.assertEqual(ncbi.record_id(url), want)
+
+    def test_full_text_keeps_numbers_columns_and_notices(self):
+        page = ncbi.parse_pmc(PMC_XML.encode())
+        self.assertEqual((page["title"], page["author"], page["date"]), ("A trial", "Ann Roe", "2024-09-03"))
+        for expected in ("retraction forward** 10.1/r", "Weight fell in 2020[12] by 10^6 units.", "**Table 1.** Outcomes",
+                         "| Arm | Change | Change |", "| Arm | kg | % |", "| Drug | 5 | 6 |\n| Drug | 7 | 8 |",
+                         "\n\nAfter.", "[12] Poe E. Old study. https://doi.org/10.1/old"):
+            self.assertIn(expected, page["text"])
+
+    def test_abstract_shows_retraction_and_own_full_text_link(self):
+        page = ncbi.parse_pubmed(PUBMED_XML.encode())
+        self.assertEqual(page["date"], "1998-02")
+        self.assertIn("**RETRACTED, see:** Lancet. 2010 https://pubmed.ncbi.nlm.nih.gov/20137807/", page["text"])
+        self.assertIn("/articles/PMC1/", page["text"])
+        self.assertNotIn("PMC999", page["text"])
+
+    def test_rate_limit_retries_and_missing_text_uses_the_web_page(self):
+        url = "https://pmc.ncbi.nlm.nih.gov/articles/PMC12/"
+        with patch.object(web, "rate_slot"), patch.object(web.time, "sleep"):
+            with patch.object(web, "http_get", side_effect=[Response("{}", 429), Response(PMC_XML)]):
+                self.assertEqual(web.fetch_special(url).method, "ncbi-api (full text)")
+            for reply in (Response("{}", 500), Response("<pmc-articleset/>"), Response("not xml")):
+                with patch.object(web, "http_get", return_value=reply):
+                    self.assertIsNone(web.fetch_special(url))
+
+
+class Fetching(unittest.TestCase):
+    SHELL = web.Page(URL, text="Loading", js_app=True)
+
+    def test_cached_walls_are_fetched_again(self):
+        with TemporaryDirectory() as temp, patch.object(web, "CACHE", Path(temp)):
+            web.cache_put(URL, web.Page(URL, text="Cookies must be enabled. Reload this page to continue."))
+            self.assertIsNone(web.cache_get(URL))
+            web.cache_put(URL, web.Page(URL, text=TEXT))
+            self.assertEqual(web.cache_get(URL).text, TEXT)
+
+    def test_multi_and_crawl_both_render_js_pages(self):
+        for run in (lambda out: web.cmd_multi(web.argparse.Namespace(urls=[URL], out=out, no_cache=True, preview=100)),
+                    lambda out: web.cmd_crawl(web.argparse.Namespace(url=URL, out=out, max=1, depth=0, prefix=None, match=None,
+                                                                     browser=False, preview=100))):
+            with (TemporaryDirectory() as temp, patch.object(web, "cache_get", return_value=None),
+                  patch.object(web, "cache_put"), patch.object(web, "fetch_http", return_value=self.SHELL),
+                  patch.object(web.Browser, "fetch", return_value=web.Page(URL, text=TEXT, method="browser")),
+                  patch.object(web, "try_wayback", side_effect=AssertionError)):
+                self.assertIn(TEXT, web.run_captured(lambda _: run(temp)))
+
+    def test_almost_empty_page_with_a_script_is_a_shell(self):
+        for html, shell in [("<html><body><p>Quotes</p><script src=a.js></script></body></html>", True),
+                            ("<html><body><p>Quotes</p></body></html>", False)]:
+            reply = Response(html)
+            reply.url, reply.headers = URL, {"content-type": "text/html"}
+            with patch.object(web, "http_get", return_value=reply), patch.object(web, "extract_html", return_value=("Quotes", {}, [])):
+                self.assertEqual(web.needs_browser(web.fetch_http(URL)), shell)
+
+
+class Search(unittest.TestCase):
+    def test_unusable_and_off_site_results_are_dropped(self):
+        for query, url, ok in [("a", "https://x.org/1", True), ("a", "http:///go/v1/AVOr", False), ("a", "javascript:x", False),
+                               ("a site:gov", "https://www.fda.gov/x", True), ("a site:gov", "https://gov.example.com/", False),
+                               ("a site:reddit.com", "https://localwp.com/", False),
+                               ("a site:reddit.com", "https://notreddit.com/", False),
+                               ("a site:x.org/docs", "https://x.org/docs/1", True), ("a site:x.org/docs", "https://x.org/blog", False),
+                               ("a (site:x.org OR site:y.org)", "https://y.org/1", True),
+                               ("a -site:reddit.com", "https://www.reddit.com/r/a", False),
+                               ("a -site:reddit.com", "https://x.org/", True)]:
+            with self.subTest(query=query, url=url):
+                self.assertEqual(web.url_filter(query)(url), ok)
+
+    def papers(self, query, since, *replies):
+        with patch.object(web, "http_get", side_effect=replies) as get:
+            return web.run_captured(web.cmd_papers, query=query, n=3, since=since), get
+
+    def test_papers_flag_retractions_and_explain_empty_or_failed_searches(self):
+        works = '{"results": [{"title": "Bad paper", "is_retracted": true}]}'
+        feed = Response('<feed xmlns="http://www.w3.org/2005/Atom"/>')
+        out, get = self.papers("what are the limits of retrieval", 2025, _json(works), feed)
+        self.assertIn("[RETRACTED] **Bad paper**", out)
+        self.assertIn("no preprint matches every term", out)
+        self.assertIn("is_retracted:true|false,from_publication_date:2025-01-01",
+                      web.up.unquote_plus(get.call_args_list[0].args[0]))
+        arxiv = web.up.unquote_plus(get.call_args_list[1].args[0])
+        self.assertIn("all:limits AND all:retrieval AND submittedDate:[2025", arxiv)
+        self.assertNotIn("all:what", arxiv)
+        self.assertIn("HTTP 429", self.papers("x", None, _json("{}", 429), feed)[0])
+
+
+def _json(text, status=200):
+    reply = Response(text, status)
+    reply.json = lambda: web.json.loads(text)
+    return reply
+
+
 class Retrieval(unittest.TestCase):
+    def test_pdf_ligatures_match_typed_quotes(self):
+        self.assertEqual(evidence._quote_score("efficacy of first", evidence._quote_text("the e\ufb03cacy of \ufb01rst")), 100)
+
     def test_long_line_tail_and_real_line_numbers(self):
         doc = evidence.Doc("Paper", "", "a.md", "First\n\n\n\n" + "word " * 1200 + "résumé", 6)
         output = evidence.find_passages("résumé", [], docs=[doc])

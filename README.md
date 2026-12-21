@@ -102,20 +102,22 @@ A test run on GLP-1 weight-loss drugs took about 20 minutes:
 
 ## Evidence you can check
 
-The report must pass three checks before delivery. Two of them use code, not a model.
+The report must pass four checks before delivery. Three of them use code, not a model.
 
 **1. Quotations.** Researchers back every finding with a verbatim quote and a tag: `"exact words" [S2]`. `check_citations` confirms that each quote appears in the saved page it cites. Only exact matches count, after it normalizes whitespace, typography and bold markup.
 
 **2. Claim review.** The fact-checker records a verdict for each important claim in `verification.md`. Strict mode links each key finding in the report to its review row and evidence URLs.
 
-**3. Style.** `check_style` measures the prose against ASD-STE100 rules. The agent rewrites the flagged sentences without a change to any fact, number or quotation.
+**3. Figures.** Most report errors start when notes become prose: a figure is rounded wrongly, moved to the wrong source, or calculated and never logged. Strict mode checks each figure in the report prose against the sources cited on that line. A figure that is not there must be labelled *(derived)* and logged in `verification.md`.
+
+**4. Style.** `check_style` measures the prose against ASD-STE100 rules. The agent rewrites the flagged sentences without a change to any fact, number or quotation.
 
 <details>
 <summary><b>Evidence format and strict audit</b></summary>
 
 Use `"verbatim text" [S1]` in notes and numbered tags in the report. The first tag after each quote identifies its source. Put the source list last, under `## Sources`, with one tag and URL on each line. Omissions must keep the fragments in order.
 
-For a workspace with a report, strict mode also checks markers against the six-column table in `verification.md`. Keep each key finding on one line, with a quote, tags for all reviewed evidence URLs and a marker. Use the same URLs in both files, even after you renumber sources.
+For a workspace with a report, strict mode also checks markers against the six-column table in `verification.md`. It also flags each figure in report prose (decimals, percentages, multiples and numbers of 10 or more) that no source cited on its line contains. Tables inherit the citations in their header row. Figures under `## Methodology`, rounding (77% for 76.8%) and calculations recorded in `verification.md` pass. Keep each key finding on one line, with a quote, tags for all reviewed evidence URLs and a marker. Use the same URLs in both files, even after you renumber sources.
 
 ```markdown
 | ID | Reviewed claim | Verdict | Original evidence | Challenge | Evidence URLs |

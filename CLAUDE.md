@@ -20,7 +20,7 @@ When the `research` MCP server is connected (it is in T3 Code), its tools are th
    - `tools/web.py papers "query" [--since 2023]` searches academic papers (OpenAlex + arXiv), with citation counts and open-access PDF links.
    - `tools/web.py discuss "query"` finds Hacker News and Reddit threads, for practitioner opinions and real-world experience.
    - `tools/web.py find "question" DIR|FILE|URL` ranks the most relevant passages across saved pages, with `file:line`. **Pages over 12k characters are read with `find`, not end to end.** A hook blocks full `Read`s of long saved pages, so use `find`, then `Read` with offset/limit around the hits. `fetch URL --find "question"` does the same for one page.
-   - `tools/web.py check WORKSPACE|FILE` verifies every `"quote" [S#]` against the cited source (exact / close / NOT FOUND).
+   - `tools/web.py check WORKSPACE|FILE` verifies every `"quote" [S#]` against the cited source (exact / close / NOT FOUND). With `--strict` it also flags report figures that the sources cited on their line do not contain.
    - `tools/web.py style FILE [--level ste|strict]` checks report prose against ASD-STE100 writing rules (STE80) and lists the sentences to rewrite.
    - Search goes through a local **SearXNG** (`tools/searxng.sh start`, Docker), with fallbacks. Results are cached for a day and rate-limited across all processes.
 2. **WebSearch** (built in) is a second search engine with different ranking. Use it alongside `web.py search`.

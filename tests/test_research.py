@@ -162,6 +162,36 @@ class Workspace(unittest.TestCase):
         self.report.write_text(self.report.read_text().replace("[3] <!--", "[3][4] <!--"))
         self.assertTrue(self.audit()[1], self.audit()[0])
 
+    def test_report_figures_must_come_from_cited_sources_or_review(self):
+        self.save(web.Page("https://example.org/lancet", text="Weight fell by 12·8% among 743,153 adults."))
+        sources = f"[3] Study. <{URL}>\n[5] Lancet. https://example.org/lancet\n"
+        for body, ok in [("The rate was 15% after four weeks [3].", True),
+                         ("The rate was 16% after four weeks [3].", False),
+                         ("The rate was 15.0% [3].", True),
+                         ("Weight fell 12.8% in 743,000 adults [5].", True),
+                         ("Weight fell 12.8% in 744,000 adults [5].", False),
+                         ("Weight fell 13% [5].", True),
+                         ("It fell 12.8% [3].", False),
+                         ("The rate was 15% [3]. That is 1.07 times the control (derived).", True),
+                         ("The rate was 15% [3]. That is 1.07 times the control.", False),
+                         ("| Rate [3] | Weeks |\n|---|---|\n| 15% | four |", True),
+                         ("| Rate [3] | Weeks |\n|---|---|\n| 17% | four |", False),
+                         ("See note 01, finding 12, and table 14 [3].", True),
+                         ("Twenty-two of 40 sites responded.", False)]:
+            with self.subTest(body=body):
+                self.report.write_text(REPORT.replace("## Sources\n", f"## Detail\n{body}\n## Sources\n")
+                                       .replace(f"[3] Study. <{URL}>\n", sources))
+                report, passed = self.audit()
+                self.assertEqual(passed, ok, report)
+        # A calculation logged by the reviewer passes without a label.
+        self.report.write_text(REPORT.replace("## Sources\n", "## Detail\nThat is 1.07 times the control [3].\n"
+                                                             "## Sources\n"))
+        self.assertFalse(self.audit()[1])
+        self.review.write_text(REVIEW + "\n## Corrections and calculations\n- 1.07 = 16 / 15\n")
+        self.assertTrue(self.audit()[1], self.audit()[0])
+        self.report.write_text(REPORT.replace("## Sources\n", "## Methodology\nWe read 40 sources.\n## Sources\n"))
+        self.assertTrue(self.audit()[1], self.audit()[0])
+
     def test_review_missing_duplicate_pending_or_unused(self):
         for review in ["", REVIEW + REVIEW, REVIEW.replace("Drop", "Pending"),
                        REVIEW.replace("Drop", "Verified").replace("none", URL)]:
